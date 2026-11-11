@@ -10,10 +10,12 @@ on:
   push:
     paths:
       - 'sensor_data_analyzer/**'
+      - 'larus_data/**'
       - '.github/workflows/sensor_data_analyzer.yml'
   pull_request:
     paths:
       - 'sensor_data_analyzer/**'
+      - 'larus_data/**'
       - '.github/workflows/sensor_data_analyzer.yml'
   workflow_dispatch:
     inputs:
@@ -53,6 +55,60 @@ jobs:
         with:
           name: larus_emulator-linux
           path: build/larus_emulator
+
+  flight-regression:
+    name: SIL regression on recorded flights
+    runs-on: ubuntu-24.04
+    env:
+      # Flight logs for sensor_data_analyzer/tests/flight_reference.json
+      # (sw_tools#49). For now in a private repository; reading it needs the
+      # secret FLIGHT_DATA_TOKEN (fine-grained token, contents read-only on
+      # that repository). Without the secret the test is skipped.
+      FLIGHT_DATA_REPO: dspreitz/larus_flight_data
+      FLIGHT_DATA_TAG: testdata-v1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Python packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-numpy python3-pandas
+
+      - name: Restore flight logs
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: flight_data
+          key: flight-data-${{ env.FLIGHT_DATA_TAG }}
+
+      - name: Download flight logs
+        id: download
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.FLIGHT_DATA_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "FLIGHT_DATA_TOKEN is not set: the flight regression test is skipped." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release download "$FLIGHT_DATA_TAG" -R "$FLIGHT_DATA_REPO" -D flight_data -p '*.lrsx'
+          echo "downloaded=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save flight logs
+        if: steps.download.outputs.downloaded == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: flight_data
+          key: flight-data-${{ env.FLIGHT_DATA_TAG }}
+
+      - name: Configure
+        run: cmake -S sensor_data_analyzer -B build -DCMAKE_BUILD_TYPE=Release -DLARUS_FLIGHT_DATA="$PWD/flight_data"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Regression test
+        run: ctest --test-dir build --output-on-failure --verbose
 
   windows:
     runs-on: windows-2022

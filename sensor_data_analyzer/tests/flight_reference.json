@@ -1,0 +1,67 @@
+{
+  "comment": "Key figures of the SIL output per flight; see flight_regression.py. Regenerate with --update when a change is meant to alter the results.",
+  "flights": {
+    "flight_01": {
+      "description": "4 h cross-country flight, sensor firmware 0.7.6, single GNSS, no external magnetometer",
+      "sha256": "a79b443ea3cac4adb909de5c2a49fc6284b0c2af06ab2ee8b45b59b749662674",
+      "figures": {
+        "records_out": {
+          "value": 1472109,
+          "tolerance": 0
+        },
+        "nonfinite_values": {
+          "value": 0,
+          "tolerance": 0
+        },
+        "flight_minutes": {
+          "value": 244.27,
+          "tolerance": 0.1
+        },
+        "circling_share": {
+          "value": 0.41512261022638886,
+          "tolerance": 0.005
+        },
+        "vario_mean_m_s": {
+          "value": -0.040031089747827514,
+          "tolerance": 0.005
+        },
+        "vario_rms_m_s": {
+          "value": 1.8737378518806111,
+          "tolerance": 0.01
+        },
+        "vario_average_mean_m_s": {
+          "value": 0.08829217043583423,
+          "tolerance": 0.005
+        },
+        "tas_mean_m_s": {
+          "value": 38.32898591123734,
+          "tolerance": 0.05
+        },
+        "wind_average_north_mean_m_s": {
+          "value": 0.35816873756070006,
+          "tolerance": 0.05
+        },
+        "wind_average_east_mean_m_s": {
+          "value": 0.38830105884235433,
+          "tolerance": 0.05
+        },
+        "air_density_mean_kg_m3": {
+          "value": 0.9572804215360866,
+          "tolerance": 0.001
+        },
+        "pressure_altitude_max_m": {
+          "value": 2955.9208984375,
+          "tolerance": 1.0
+        },
+        "roll_rms_circling_deg": {
+          "value": 36.70718087562811,
+          "tolerance": 0.2
+        },
+        "magnetic_disturbance_mean": {
+          "value": 0.021991268075482313,
+          "tolerance": 0.001
+        }
+      }
+    }
+  }
+}

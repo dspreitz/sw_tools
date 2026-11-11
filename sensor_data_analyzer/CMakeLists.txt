@@ -93,3 +93,20 @@ if (NOT MSVC)
     find_package(Threads REQUIRED)
     target_link_libraries(larus_emulator PRIVATE Threads::Threads)
 endif()
+
+# Regression test on recorded flights (sw_tools#49). The flight logs are not
+# part of the repository; point LARUS_FLIGHT_DATA to the folder that holds
+# them. Without it the test is reported as skipped.
+#   cmake -S sensor_data_analyzer -B build -DLARUS_FLIGHT_DATA=/path/to/flights
+#   cmake --build build && ctest --test-dir build --output-on-failure
+enable_testing()
+set(LARUS_FLIGHT_DATA "" CACHE PATH "Folder with the flight logs listed in tests/flight_reference.json")
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  foreach(flight flight_01)
+    add_test(NAME sil_${flight}
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/flight_regression.py
+              --emulator $<TARGET_FILE:larus_emulator> --data "${LARUS_FLIGHT_DATA}" ${flight})
+    set_tests_properties(sil_${flight} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+  endforeach()
+endif()
