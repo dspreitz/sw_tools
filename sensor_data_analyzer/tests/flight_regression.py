@@ -7,6 +7,16 @@ few key figures and compares them with tests/flight_reference.json.
   flight_regression.py --emulator build/larus_emulator --data DIR flight_01
   flight_regression.py ... --update     # write the new figures as reference
 
+Before/after comparison of a library change (sw_algorithms_lib CI):
+
+  flight_regression.py --emulator before/larus_emulator ... --figures-out before.json
+  flight_regression.py --emulator after/larus_emulator ... --against before.json --report-only
+
+--against compares with the figures of another run instead of the stored
+reference values (the tolerances still come from flight_reference.json).
+--report-only lists deviations but fails only if the SIL crashes or writes
+non-finite values.
+
 Exit status: 0 pass, 1 fail, 77 skipped (flight log not available).
 """
 
@@ -86,6 +96,11 @@ def main():
     ap.add_argument("--emulator", required=True)
     ap.add_argument("--data", default="", help="folder with the flight logs")
     ap.add_argument("--update", action="store_true", help="write the figures as new reference")
+    ap.add_argument("--figures-out", help="also write the figures of this run to a JSON file")
+    ap.add_argument("--against", help="compare with the figures in this JSON file instead of the reference")
+    ap.add_argument("--report-only", action="store_true",
+                    help="fail only on a crash or non-finite values, not on deviations")
+    ap.add_argument("--label", default="", help="heading suffix in the job summary")
     ap.add_argument("flight", help="name of the flight in flight_reference.json")
     args = ap.parse_args()
 
@@ -108,6 +123,15 @@ def main():
             return 1
         figures = key_figures(output)
 
+    if args.figures_out:
+        Path(args.figures_out).write_text(json.dumps(figures, indent=2) + "\n")
+    if figures["nonfinite_values"]:
+        print(f"FAIL: {figures['nonfinite_values']} non-finite values in the SIL output")
+        if args.report_only:
+            return 1
+    if args.figures_out and not args.against and not args.update:
+        return 0
+
     if args.update:
         for name, value in figures.items():
             entry["figures"].setdefault(name, {})["value"] = value
@@ -115,28 +139,37 @@ def main():
         print(f"updated {REFERENCE.name}")
         return 0
 
+    expected = {name: ref["value"] for name, ref in entry["figures"].items()}
+    old_label = "Reference"
+    if args.against:
+        expected = json.loads(Path(args.against).read_text())
+        old_label = "Before"
+
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    rows = [f"### SIL regression: {args.flight}", "",
-            "| Figure | Reference | New | Difference | Tolerance | |",
+    rows = [f"### SIL on {args.flight}{' ' + args.label if args.label else ''}", "",
+            f"| Figure | {old_label} | {'After' if args.against else 'New'} | Difference | Tolerance | |",
             "|---|---|---|---|---|---|"]
     failed = 0
     for name, ref in entry["figures"].items():
+        ref = dict(ref, value=expected.get(name, float("nan")))
         new = figures.get(name)
         diff = None if new is None else new - ref["value"]
         ok = diff is not None and abs(diff) <= ref["tolerance"]
         failed += not ok
-        line = (f"{'PASS' if ok else 'FAIL'} {name:30s} ref {ref['value']:.6g}  new "
+        line = (f"{'PASS' if ok else ('WARN' if args.report_only else 'FAIL')} {name:30s} ref {ref['value']:.6g}  new "
                 f"{'-' if new is None else format(new, '.6g')}  diff "
                 f"{'-' if diff is None else format(diff, '.3g')}  tol {ref['tolerance']:g}")
         print(line)
         rows.append(f"| {name} | {ref['value']:.6g} | {'-' if new is None else format(new, '.6g')} | "
                     f"{'-' if diff is None else format(diff, '.3g')} | {ref['tolerance']:g} | "
-                    f"{'✅' if ok else '❌'} |")
+                    f"{'✅' if ok else ('⚠️' if args.report_only else '❌')} |")
+    rows += ["", f"{failed} figure(s) outside tolerance"
+             + (" (reported only, not a failure)" if args.report_only and failed else "")]
     if summary:
         with open(summary, "a") as f:
             f.write("\n".join(rows) + "\n\n")
     print(f"{failed} figure(s) outside tolerance")
-    return 1 if failed else 0
+    return 1 if failed and not args.report_only else 0
 
 
 if __name__ == "__main__":
