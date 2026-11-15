@@ -61,9 +61,8 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       # Flight logs for sensor_data_analyzer/tests/flight_reference.json
-      # (sw_tools#49). For now in a private repository; reading it needs the
-      # secret FLIGHT_DATA_TOKEN (fine-grained token, contents read-only on
-      # that repository). Without the secret the test is skipped.
+      # (sw_tools#49): public release assets, checked against the SHA256 in
+      # flight_reference.json by the test itself.
       FLIGHT_DATA_REPO: dspreitz/larus_flight_data
       FLIGHT_DATA_TAG: testdata-v1
     steps:
@@ -85,12 +84,8 @@ jobs:
         id: download
         if: steps.cache.outputs.cache-hit != 'true'
         env:
-          GH_TOKEN: ${{ secrets.FLIGHT_DATA_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "FLIGHT_DATA_TOKEN is not set: the flight regression test is skipped." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           gh release download "$FLIGHT_DATA_TAG" -R "$FLIGHT_DATA_REPO" -D flight_data -p '*.lrsx'
           echo "downloaded=true" >> "$GITHUB_OUTPUT"
 
