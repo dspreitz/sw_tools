@@ -10,6 +10,7 @@ endif()
 # Globbing keeps this list in sync with the library.
 file(GLOB LIB_SOURCE_FILES CONFIGURE_DEPENDS
     lib/ARM_math/*.c
+    lib/INSLIB/*.c
     lib/Generic_Algorithms/*.cpp
     lib/NAV_Algorithms/*.cpp
     lib/Output_Formatter/*.cpp
@@ -18,6 +19,7 @@ file(GLOB LIB_SOURCE_FILES CONFIGURE_DEPENDS
 
 set(SOURCE_FILES
     src/sensor_data_analyzer.cpp
+    src/print_debug_information.cpp
 
     Interfaces/CAN_socket_driver.cpp
     Interfaces/EEPROM_emulation.cpp
@@ -61,6 +63,7 @@ target_include_directories(larus_emulator PRIVATE
     lib/NAV_Algorithms
     lib/Output_Formatter
     lib/Persistent_Data
+    lib/INSLIB # last: its ahrs.h must not shadow NAV_Algorithms/AHRS.h on case-insensitive file systems
 )
 
 # gnu++14 / gnu11 like sw_sensor's release builds, so SIL and firmware compile
@@ -68,6 +71,9 @@ target_include_directories(larus_emulator PRIVATE
 set_target_properties(larus_emulator PROPERTIES
   CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
+
+# the software CRC32 also on ARM hosts (the firmware uses the STM32 CRC unit)
+target_compile_definitions(larus_emulator PRIVATE CRC32_SOFTWARE)
 
 if (WIN32)
   target_compile_definitions(larus_emulator PRIVATE _USE_MATH_DEFINES)   # necessary under C++17!
