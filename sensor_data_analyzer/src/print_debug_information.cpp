@@ -43,8 +43,12 @@ print_flight_event_info (uint32_t debug_data, unsigned time)
       return;
 
     case CAN_COMMAND_RECEIVED:
-      printf ("@ %d: CAN command %s\n", time, communicator_command[debug_data >> 8]);
-      return;
+      if ((debug_data >> 8) < (sizeof(communicator_command) / sizeof(char*)))
+	{
+	  printf ("@ %d: CAN command %s\n", time, communicator_command[debug_data >> 8]);
+	  return;
+	}
+      break;
 
     case GNSS_LOG:
       printf ("@ %d: GNSS log: %04x\n", time, debug_data >> 16);
@@ -53,7 +57,7 @@ print_flight_event_info (uint32_t debug_data, unsigned time)
     case DEBUGGER_DATA:
       {
 	unsigned debug_point = (debug_data >> 8) & 0xff;
-	if (debug_point <= (sizeof(debug_point_text) / sizeof(char*)))
+	if (debug_point < (sizeof(debug_point_text) / sizeof(char*)))
 	  {
 	    printf ("@ %d: Debug: %s value: %04x\n", time, debug_point_text[debug_point], debug_data >> 16);
 	    return;

@@ -213,6 +213,13 @@ main (int argc, char *argv[])
 
       data_start = input_buffer + 1;
 
+      if (record_header.total_size == 0) // the size counts the header, 0 is never valid
+	{
+	  printf ("\nBAD RECORD # %d, SIZE 0, NODE=%08x \n", records,
+		  input_buffer[0]);
+	  continue;
+	}
+
       // read the record data
       unsigned data_size_bytes = (record_header.total_size - 1)
 	  * sizeof(uint32_t);
@@ -252,7 +259,7 @@ main (int argc, char *argv[])
 		print_flight_event_info (input_buffer[1], records);
 		break;
 	      case 2:
-		print_flight_event_info (input_buffer[1], buffer[2]);
+		print_flight_event_info (input_buffer[1], input_buffer[2]);
 		break;
 	      default:
 		printf ("\nBAD RECORD # %d, WRONG CRC, NODE=%08x \n", records,
@@ -502,12 +509,12 @@ main (int argc, char *argv[])
 	    if (data_size_words * sizeof(uint32_t) == sizeof(float3vector))
 	      {
 		// no timestamp (older data)
-		memcpy ((uint8_t*) &(external_induction_timed), (uint8_t*) data_start, sizeof(float3vector) * sizeof(uint32_t));
+		memcpy ((uint8_t*) &(external_induction_timed), (uint8_t*) data_start, sizeof(float3vector));
 		external_induction_timed.timestamp = timestamp_TOW;
 	      }
 	    else if(	(data_size_words * sizeof(uint32_t) == sizeof(external_induction_timed)))
 	      {
-		  memcpy ((uint8_t*) &(external_induction_timed), (uint8_t*) data_start, sizeof(external_induction_timed) * sizeof(uint32_t));
+		  memcpy ((uint8_t*) &(external_induction_timed), (uint8_t*) data_start, sizeof(external_induction_timed));
 	      }
 	    else
 	      {
@@ -530,9 +537,11 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case D_GNSS_DATA:
 	  {
-	    assert(
-		(record_header.total_size - 1) * sizeof(uint32_t)
-		    == sizeof(D_GNSS_coordinates_t));
+	    if (data_size_words * sizeof(uint32_t) != sizeof(D_GNSS_coordinates_t))
+	      {
+		printf ("\nBAD RECORD, HEAD=%08x\n", input_buffer[0]);
+		continue;
+	      }
 	    memcpy ((uint8_t*) &(coordinates), (uint8_t*) (input_buffer + 1),
 		    data_size_words * sizeof(uint32_t));
 
@@ -577,9 +586,11 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case GNSS_DATA:
 	  {
-	    assert(
-		(record_header.total_size - 1) * sizeof(uint32_t)
-		    == sizeof(GNSS_coordinates_t));
+	    if (data_size_words * sizeof(uint32_t) != sizeof(GNSS_coordinates_t))
+	      {
+		printf ("\nBAD RECORD, HEAD=%08x\n", input_buffer[0]);
+		continue;
+	      }
 
 	    memcpy ((uint8_t*) &(coordinates), (uint8_t*) (input_buffer + 1),
 		    data_size_words * sizeof(uint32_t));
