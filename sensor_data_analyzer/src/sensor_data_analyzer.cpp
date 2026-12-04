@@ -27,6 +27,9 @@
 #else
 # include <unistd.h>
 #endif
+
+#include <system_configuration.h>
+
 #include <iostream>
 #include <fstream>
 #include <chrono>
@@ -65,6 +68,10 @@ void print_flight_event_info( uint32_t data, unsigned time);
 #define HONORIZE_EXTERNAL_INDUCTION 1
 uint32_t buffer[128];
 flexible_log_file_implementation_t flex_file (buffer, 128);
+
+#if INJECT_EXTERNAL_WIND
+float3vector external_wind;
+#endif
 
 bool
 write_block (uint32_t *p_data, uint32_t size_words)
@@ -114,20 +121,25 @@ uint32_t fake_system_state // fake system state here in lack of hardware
 uint32_t UNIQUE_ID[4] =
   { 0x4711, 0, 0, 0 };
 
+int mach(int argc, char** argv);
+
 int
 main (int argc, char *argv[])
 {
+//  mach( argc, argv);
+//  exit (0);
+
   organizer_t *organizer=0;
 
 #ifndef _WIN32
   // avoid using FE_UNDERFLOW as it may occur occasionally when filters decay
-  //  feenableexcept( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW);
-  feenableexcept ( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+  feenableexcept( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW);
+//  feenableexcept ( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
 #endif
 
-  if ((argc != 2) && (argc != 3))
+  if ((argc != 2) and (argc != 3) and (argc != 4))
     {
-      printf ("usage: %s infile.lrsx [configuration.lrsx]\n", argv[0]);
+      printf ("usage: %s infile.lrsx [configuration.lrsx] [ext_wind_file]\n", argv[0]);
       return -1;
     }
 
@@ -151,6 +163,18 @@ main (int argc, char *argv[])
       start_with_given_configuration = false;
     }
 
+  ifstream wind_file;
+  if( argc == 4)
+    {
+      wind_file.open( argv[3], ios::in | ios::binary | ios::ate);
+      if (not wind_file.is_open ())
+        {
+          cout << "Unable to open wind file";
+          return -1;
+        }
+      wind_file.seekg (0, ios::beg);
+    }
+
   ifstream in_file (argv[1], ios::in | ios::binary | ios::ate);
   if (not in_file.is_open ())
     {
@@ -163,16 +187,42 @@ main (int argc, char *argv[])
   char buf[512];
   strcpy (buf, argv[1]);
   strcat (buf, ".f");
+
+  char size_string[10];
+
+#if INJECT_EXTERNAL_WIND
     {
-      char size_string[10];
-      itoa (
+      if( wind_file.is_open())
+	{
+	itoa (
+	    (sizeof(measurement_data_t) + sizeof(float3vector)
+		+ sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
+		+ sizeof(state_vector_t)) / sizeof(uint32_t)
+		+ sizeof(float3vector) / sizeof(uint32_t)
+		+ 2 * sizeof(float) / sizeof(uint32_t),
+	    size_string, 10);
+	}
+      else
+	{
+	itoa (
+	    (sizeof(measurement_data_t) + sizeof(float3vector)
+		+ sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
+		+ sizeof(state_vector_t)) / sizeof(uint32_t)
+		+ sizeof(float3vector) / sizeof(uint32_t),
+	    size_string, 10);
+	}
+    }
+#else
+      {
+    itoa (
 	  (sizeof(measurement_data_t) + sizeof(float3vector)
 	      + sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
 	      + sizeof(state_vector_t)) / sizeof(uint32_t)
 	      + sizeof(float3vector) / sizeof(uint32_t),
 	  size_string, 10);
-      strcat (buf, size_string);
-    }
+      }
+#endif
+  strcat (buf, size_string);
 
   ofstream out_file (buf, ios::out | ios::binary | ios::ate);
   if (not out_file.is_open ())
@@ -197,8 +247,13 @@ main (int argc, char *argv[])
   input_data_t new_input;
   int timestamp_TOW = 0; // fake timestamp in lack of a real one
 
+#if PRINT_GNSS_RATE
+  int old = 0;
+  int delta = 0;
+  int old_delta = 0;
+#endif
+
   ensure_EEPROM_parameter_integrity ();
-  bool have_EEPROM_data = false;
 
   while (in_file.read ((char*) input_buffer, sizeof(record_header_t)))
     {
@@ -243,6 +298,12 @@ main (int argc, char *argv[])
 
       switch (record_header.record_type)
 	{
+	case FILE_FORMAT_VERSION:
+	  {
+	    if( data_size_words == 1)
+	      LRSX_file_format_version = input_buffer[1];
+	  }
+	  break;
 // ***********************************************************************************************************
 	case FLIGHT_EVENT:
 	  {
@@ -255,11 +316,10 @@ main (int argc, char *argv[])
 		print_flight_event_info (input_buffer[1], buffer[2]);
 		break;
 	      default:
-		printf ("\nBAD RECORD # %d, WRONG CRC, NODE=%08x \n", records,
-			input_buffer[0]);
+		printf ("\nBAD RECORD # %d, NODE=%08x \n", records, input_buffer[0]);
 		break;
 	      }
-	    if( (organizer != 0) and ( (communicator_command_t)( input_buffer[1] & 0xff) == CAN_COMMAND_RECEIVED))
+	    if( (organizer != 0) and ( (event)( input_buffer[1] & 0xff) == CAN_COMMAND_RECEIVED))
 	      {
 	      // feed any command to the organizer and report it's response
 	      bool result = organizer->on_command( (communicator_command_t)((input_buffer[1] & 0xff00) >> 8));
@@ -290,7 +350,7 @@ main (int argc, char *argv[])
 		    cout << "EEPROM data read:\n";
 		    permanent_data_file.dump_all_entries ();
 	      }
-	    have_EEPROM_data = true;
+
 	    if( organizer == 0)
 	      organizer = new organizer_t( coordinates, observations);
 
@@ -321,7 +381,6 @@ main (int argc, char *argv[])
 
 	    if (id == 43)
 	      {
-		have_EEPROM_data = true;
 		success = permanent_data_file.is_consistent ();
 
 		if (not success)
@@ -353,6 +412,16 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case BASIC_SENSOR_DATA:
 	  {
+#if INJECT_EXTERNAL_WIND
+	    if( wind_file.is_open())
+	      {
+		float wind[3] = {0};
+
+		if( not wind_file.read ((char*) & wind, 2 * sizeof(float32_t)))
+		    break;
+		external_wind = wind;
+	      }
+#endif
 	    if( organizer == 0) // need to wait until we are initialized
 	      break;
 
@@ -405,12 +474,19 @@ main (int argc, char *argv[])
 	    out_file.write ((const char*) &(external_induction_timed.induction),
 			    sizeof(float3vector));
 
+#if INJECT_EXTERNAL_WIND
+	    if( wind_file.is_open())
+		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
+#endif
 	    ++records_out;
 	  }
 	  break;
 // ***********************************************************************************************************
 	case IMU_DATA:
 	  {
+	    if( organizer == 0) // need to wait until we are initialized
+	      break;
+
 	    imu_data_timed_t imu_data;
 
 	    if (data_size_words * sizeof(uint32_t) == sizeof(imu_data))
@@ -425,6 +501,7 @@ main (int argc, char *argv[])
 	    observations.acc = imu_data.acc;
 	    observations.mag = imu_data.mag;
 	    observations.gyro = imu_data.gyro;
+	    timestamp_TOW = imu_data.timestamp;
 
 	    new_input.type = IMU_DATA;
 	    new_input.data = &imu_data;
@@ -433,22 +510,25 @@ main (int argc, char *argv[])
 	    ++records;
 
 	    organizer->report_data ( state_vector);
+
 	    out_file.write ((const char*) &observations, sizeof(observations));
-	    out_file.write ((const char*) &external_induction_timed,
-			    sizeof(float3vector));
+	    out_file.write ((const char*) &external_induction_timed, sizeof(float3vector));
 	    out_file.write ((const char*) &coordinates, sizeof(coordinates));
 	    out_file.write ((const char*) &system_state, sizeof(system_state));
 	    out_file.write ((const char*) &state_vector,
 			    sizeof(state_vector_t));
-	    out_file.write ((const char*) &(external_induction_timed.induction),
-			    sizeof(float3vector));
-
+#if INJECT_EXTERNAL_WIND
+	    if( wind_file.is_open())
+		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
+#endif
 	    ++records_out;
 	  }
 	  break;
 // ***********************************************************************************************************
 	case SUPPLEMENTARY_DATA:
 	  {
+	    if( organizer == 0) // need to wait until we are initialized
+	      break;
 
 	    supplementary_data_t supp_data;
 	    if (data_size_words * sizeof(uint32_t)
@@ -474,6 +554,9 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case PRESSURE_DATA:
 	  {
+	    if( organizer == 0) // need to wait until we are initialized
+	      break;
+
 	    pressure_data_timed_t pressure_record;
 
 	    if (data_size_words * sizeof(uint32_t)
@@ -498,6 +581,9 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case MAGNETOMETER_DATA:
 	  {
+	    if( organizer == 0) // need to wait until we are initialized
+	      break;
+
 #if HONORIZE_EXTERNAL_INDUCTION
 	    if (data_size_words * sizeof(uint32_t) == sizeof(float3vector))
 	      {
@@ -530,33 +616,20 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case D_GNSS_DATA:
 	  {
+	    if( organizer == 0) // need to wait until we are initialized
+	      break;
+
 	    assert(
 		(record_header.total_size - 1) * sizeof(uint32_t)
 		    == sizeof(D_GNSS_coordinates_t));
 	    memcpy ((uint8_t*) &(coordinates), (uint8_t*) (input_buffer + 1),
 		    data_size_words * sizeof(uint32_t));
 
-#if PRINT_GNSS_RATE
-	      static int old;
-	      static int old_delta;
-
-	      float delta = coordinates.nano - old;
-	      if( delta < 0)
-		delta += 1000000000;
-
-	      delta = round( delta / 1000000);
-
-	      if( delta != old_delta)
-		{
-		  old_delta = delta;
-		  printf("%3.6f\n", delta);
-		}
-	      old = coordinates.nano;
-#endif
-
 	    new_input.type = D_GNSS_DATA;
 	    new_input.data = &coordinates;
 	    organizer->on_new_information (new_input);
+
+	    state_vector.satfix = coordinates.sat_fix_type;
 
 	    timestamp_TOW =
 		coordinates.day * 24
@@ -570,13 +643,26 @@ main (int argc, char *argv[])
 		+ coordinates.nano / 1000000;
 
 	    ++GNSS_sample_number;
+#if PRINT_GNSS_RATE
+	      delta = coordinates.nano - old;
+	      if( delta < 0)
+		delta += 1000000000;
 
-	    state_vector.satfix = coordinates.sat_fix_type;
+	      if( delta != old_delta)
+		{
+		  old_delta = delta;
+		  printf("@ %d GNSS rate: %3.6f\n", timestamp_TOW, delta);
+		}
+	      old = coordinates.nano;
+#endif
 	  }
 	  break;
 // ***********************************************************************************************************
 	case GNSS_DATA:
 	  {
+	    if( organizer == 0) // need to wait until we are initialized
+	      break;
+
 	    assert(
 		(record_header.total_size - 1) * sizeof(uint32_t)
 		    == sizeof(GNSS_coordinates_t));
@@ -584,25 +670,11 @@ main (int argc, char *argv[])
 	    memcpy ((uint8_t*) &(coordinates), (uint8_t*) (input_buffer + 1),
 		    data_size_words * sizeof(uint32_t));
 
-#if PRINT_GNSS_RATE
-	      static int old;
-	      static int old_delta;
-
-	      float delta = coordinates.nano - old;
-	      if( delta < 0)
-		delta += 1000000000;
-
-	      if( delta != old_delta)
-		{
-		  old_delta = delta;
-		  printf("%3.6f\n", delta / 1000000);
-		}
-	      old = coordinates.nano;
-#endif
-
 	    new_input.type = D_GNSS_DATA; // always report as d-GNSS !
 	    new_input.data = &coordinates;
 	    organizer->on_new_information (new_input);
+
+	    state_vector.satfix = coordinates.sat_fix_type;
 
 	    timestamp_TOW =
 		coordinates.day * 24
@@ -616,6 +688,18 @@ main (int argc, char *argv[])
 		+ coordinates.nano / 1000000;
 
 	    ++GNSS_sample_number;
+#if PRINT_GNSS_RATE
+	      float delta = coordinates.nano - old;
+	      if( delta < 0)
+		delta += 1000000000;
+
+	      if( delta != old_delta)
+		{
+		  old_delta = delta;
+		  printf("@ %d GNSS rate: %3.6f\n", timestamp_TOW, delta);
+		}
+	      old = coordinates.nano;
+#endif
 	  }
 	  break;
 // ***********************************************************************************************************

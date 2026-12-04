@@ -31,12 +31,12 @@
 
 #define TCP_PORT 8880	// XCsoar wants this one
 
-#define DEVELOPMENT_ADDITIONS		1
-#define EEPROM_WRITES_LOGGED		1
-#define DISABLE_SAT_COMPASS		0
-#define PRINT_3D_MAG_PARAMETERS		1
+#define DEVELOPMENT_ADDITIONS	1
+#define EEPROM_WRITES_LOGGED	1
+#define DISABLE_SAT_COMPASS	0
+#define PRINT_3D_MAG_PARAMETERS	1
 
-#define LIMIT_DENSITY_CORRECTION( x)
+#define INJECT_EXTERNAL_WIND	1
 
 #define ASSERT  assert     //ASSERT is available in the sensor firmware.  assert in the C++ analyser environment.
 
