@@ -38,6 +38,8 @@
 
 #define INJECT_EXTERNAL_WIND	1
 
+#define EXPORT_PARQUET_FILE	1 // write <infile>.parquet, needs -larrow -lparquet
+
 #define ASSERT  assert     //ASSERT is available in the sensor firmware.  assert in the C++ analyser environment.
 
 #endif /* SRC_SYSTEM_CONFIGURATION_H_ */

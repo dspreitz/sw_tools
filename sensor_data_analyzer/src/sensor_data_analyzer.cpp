@@ -60,6 +60,10 @@
 #include "persistent_data.h"
 #include "compass_calibrator_3D.h"
 #include "mutex_implementation.h"
+#if EXPORT_PARQUET_FILE
+# include "parquet_export.h"
+# include <string>
+#endif
 
 void print_flight_event_info( uint32_t data, unsigned time);
 
@@ -240,6 +244,49 @@ main (int argc, char *argv[])
   unsigned GNSS_sample_number = 0;
   system_state = fake_system_state;
   magnetometer_data_timed_t external_induction_timed;
+
+#if EXPORT_PARQUET_FILE
+  bool parquet_with_external_wind = false;
+#if INJECT_EXTERNAL_WIND
+  parquet_with_external_wind = wind_file.is_open ();
+#endif
+  parquet_export_t parquet_file;
+  if (not parquet_file.open ((std::string (argv[1]) + ".parquet").c_str (),
+			     parquet_with_external_wind))
+    cout << "Parquet export disabled\n";
+
+  // One Parquet row per output sample: the .f record without the
+  // duplicated external induction at its end.
+  auto export_parquet_record = [&] ()
+    {
+      if (not parquet_file.is_open ())
+	return;
+
+      uint32_t record[(sizeof(measurement_data_t) + sizeof(float3vector)
+	  + sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
+	  + sizeof(state_vector_t) + 2 * sizeof(float)) / sizeof(uint32_t)];
+      uint8_t *p = (uint8_t*) record;
+
+      memcpy (p, &observations, sizeof(observations));
+      p += sizeof(observations);
+      memcpy (p, &(external_induction_timed.induction), sizeof(float3vector));
+      p += sizeof(float3vector);
+      memcpy (p, &coordinates, sizeof(coordinates));
+      p += sizeof(coordinates);
+      memcpy (p, &system_state, sizeof(system_state));
+      p += sizeof(system_state);
+      memcpy (p, &state_vector, sizeof(state_vector_t));
+      p += sizeof(state_vector_t);
+#if INJECT_EXTERNAL_WIND
+      if (parquet_with_external_wind)
+	{
+	  memcpy (p, &external_wind, 2 * sizeof(float));
+	  p += 2 * sizeof(float);
+	}
+#endif
+      parquet_file.append (record, p - (uint8_t*) record);
+    };
+#endif
 
   record_header_t record_header;
   unsigned data_size_words;
@@ -478,6 +525,9 @@ main (int argc, char *argv[])
 	    if( wind_file.is_open())
 		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
 #endif
+#if EXPORT_PARQUET_FILE
+	    export_parquet_record ();
+#endif
 	    ++records_out;
 	  }
 	  break;
@@ -520,6 +570,9 @@ main (int argc, char *argv[])
 #if INJECT_EXTERNAL_WIND
 	    if( wind_file.is_open())
 		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
+#endif
+#if EXPORT_PARQUET_FILE
+	    export_parquet_record ();
 #endif
 	    ++records_out;
 	  }
@@ -719,6 +772,9 @@ main (int argc, char *argv[])
   printf ("\n%d records in, %d ext_mag_records,  %d records out\n", records,
 	  x_mag_records, records_out);
   out_file.close ();
+#if EXPORT_PARQUET_FILE
+  parquet_file.close (); // explicitly: exit() below skips destructors
+#endif
 
   strcpy (buf, argv[1]);
   char *p = strrchr (buf, '/');
