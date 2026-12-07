@@ -38,6 +38,8 @@
 
 #define INJECT_EXTERNAL_WIND	1
 
+#define INS_VEL_2ND_AHRS	1 // second AHRS = INSLIB ins_vel Kalman filter
+
 #define EXPORT_PARQUET_FILE	1 // write <infile>.parquet, needs -larrow -lparquet
 
 #define ASSERT  assert     //ASSERT is available in the sensor firmware.  assert in the C++ analyser environment.
