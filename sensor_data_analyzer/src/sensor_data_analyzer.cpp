@@ -126,14 +126,9 @@ uint32_t fake_system_state // fake system state here in lack of hardware
 uint32_t UNIQUE_ID[4] =
   { 0x4711, 0, 0, 0 };
 
-int mach(int argc, char** argv);
-
 int
 main (int argc, char *argv[])
 {
-//  mach( argc, argv);
-//  exit (0);
-
   organizer_t *organizer=0;
 
 #ifndef _WIN32
@@ -149,7 +144,7 @@ main (int argc, char *argv[])
     }
 
   bool start_with_given_configuration = false;
-  if (argc == 3)
+  if ((argc == 3) or (argc == 4))
     {
 	  read_permanent_data_file (argv[2]);
 	  start_with_given_configuration = true;
