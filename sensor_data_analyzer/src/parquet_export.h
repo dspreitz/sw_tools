@@ -11,7 +11,8 @@
 #include <memory>
 
 // Column layout: .f124 (lib/parquet/larus_parquet_schema.h),
-// optionally followed by the injected external wind (north, east).
+// optionally followed by the injected external wind (north, east),
+// followed by time_ms (int32, UTC time of week, see utc_time_of_week.h).
 //
 // No Arrow headers here on purpose: persistent_data.h does "#define READ true",
 // which breaks arrow::io::FileMode::READ in any translation unit including both.

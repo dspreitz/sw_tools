@@ -35,6 +35,16 @@ external_wind_fields ()
   return v;
 }
 
+const larus::FieldList&
+time_fields ()
+{
+  static const larus::FieldList v =
+    {
+      { "time_ms", larus::DType::i4, "UTC time of week ms (since Sunday 00:00 UTC), -1 before the first GNSS time" },
+    };
+  return v;
+}
+
 template<typename T>
   T
   load (const uint8_t *p)
@@ -146,9 +156,15 @@ parquet_export_t::open (const char *path, bool with_external_wind)
   d.rows_written = 0;
   try
     {
+      std::string format = ".f124";
       d.fields = larus::DataF124 ();
       if (with_external_wind)
-	d.fields = d.fields + external_wind_fields ();
+	{
+	  d.fields = d.fields + external_wind_fields ();
+	  format += "+external_wind";
+	}
+      d.fields = d.fields + time_fields ();
+      format += "+time_ms";
 
       d.offset.resize (d.fields.size ());
       size_t o = 0;
@@ -162,8 +178,7 @@ parquet_export_t::open (const char *path, bool with_external_wind)
       auto schema = larus::MakeSchema (d.fields);
       auto properties = parquet::WriterProperties::Builder ().compression (
 	  parquet::Compression::SNAPPY)->build ();
-      auto metadata = larus::MakeDescriptionMetadata (
-	  d.fields, with_external_wind ? ".f124+external_wind" : ".f124");
+      auto metadata = larus::MakeDescriptionMetadata (d.fields, format);
 
       PARQUET_ASSIGN_OR_THROW(d.sink, arrow::io::FileOutputStream::Open (d.path));
       d.writer = parquet::ParquetFileWriter::Open (d.sink, schema, properties, metadata);

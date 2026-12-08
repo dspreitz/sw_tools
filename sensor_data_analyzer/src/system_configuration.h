@@ -39,6 +39,7 @@
 #define INJECT_EXTERNAL_WIND	1
 
 #define INS_VEL_2ND_AHRS	1 // second AHRS = INSLIB ins_vel Kalman filter
+#define INS_VEL_MAIN_AHRS	1 // ... and swapped with the first one
 
 #define EXPORT_PARQUET_FILE	1 // write <infile>.parquet, needs -larrow -lparquet
 

@@ -62,6 +62,7 @@
 #include "mutex_implementation.h"
 #if EXPORT_PARQUET_FILE
 # include "parquet_export.h"
+# include "utc_time_of_week.h"
 # include <string>
 #endif
 
@@ -255,16 +256,21 @@ main (int argc, char *argv[])
 			     parquet_with_external_wind))
     cout << "Parquet export disabled\n";
 
+  // time_ms column: UTC time of week, see utc_time_of_week.h
+  utc_time_of_week_t utc_time_of_week;
+  int64_t basic_sample_clock_ms = 0; // sample clock of the old log format: 10 ms per sample
+
   // One Parquet row per output sample: the .f record without the
-  // duplicated external induction at its end.
-  auto export_parquet_record = [&] ()
+  // duplicated external induction at its end, plus time_ms.
+  auto export_parquet_record = [&] (int32_t time_ms)
     {
       if (not parquet_file.is_open ())
 	return;
 
       uint32_t record[(sizeof(measurement_data_t) + sizeof(float3vector)
 	  + sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
-	  + sizeof(state_vector_t) + 2 * sizeof(float)) / sizeof(uint32_t)];
+	  + sizeof(state_vector_t) + 2 * sizeof(float) + sizeof(int32_t))
+	  / sizeof(uint32_t)];
       uint8_t *p = (uint8_t*) record;
 
       memcpy (p, &observations, sizeof(observations));
@@ -284,6 +290,8 @@ main (int argc, char *argv[])
 	  p += 2 * sizeof(float);
 	}
 #endif
+      memcpy (p, &time_ms, sizeof(time_ms));
+      p += sizeof(time_ms);
       parquet_file.append (record, p - (uint8_t*) record);
     };
 #endif
@@ -526,7 +534,8 @@ main (int argc, char *argv[])
 		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
 #endif
 #if EXPORT_PARQUET_FILE
-	    export_parquet_record ();
+	    export_parquet_record (utc_time_of_week.on_sample (basic_sample_clock_ms));
+	    basic_sample_clock_ms += 10;
 #endif
 	    ++records_out;
 	  }
@@ -572,7 +581,7 @@ main (int argc, char *argv[])
 		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
 #endif
 #if EXPORT_PARQUET_FILE
-	    export_parquet_record ();
+	    export_parquet_record (utc_time_of_week.on_sample (imu_data.timestamp));
 #endif
 	    ++records_out;
 	  }
@@ -681,6 +690,9 @@ main (int argc, char *argv[])
 	    new_input.type = D_GNSS_DATA;
 	    new_input.data = &coordinates;
 	    organizer->on_new_information (new_input);
+#if EXPORT_PARQUET_FILE
+	    utc_time_of_week.on_GNSS (coordinates);
+#endif
 
 	    state_vector.satfix = coordinates.sat_fix_type;
 
@@ -726,6 +738,9 @@ main (int argc, char *argv[])
 	    new_input.type = D_GNSS_DATA; // always report as d-GNSS !
 	    new_input.data = &coordinates;
 	    organizer->on_new_information (new_input);
+#if EXPORT_PARQUET_FILE
+	    utc_time_of_week.on_GNSS (coordinates);
+#endif
 
 	    state_vector.satfix = coordinates.sat_fix_type;
 
