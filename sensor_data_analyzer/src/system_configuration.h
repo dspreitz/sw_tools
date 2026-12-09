@@ -43,6 +43,10 @@
 
 #define EXPORT_PARQUET_FILE	1 // write <infile>.parquet, needs -larrow -lparquet
 
+// pre-processing: find the takeoff, write .f / .parquet output from this time before it
+// (processing always starts at the file start); 0: write all samples
+#define OUTPUT_START_BEFORE_TAKEOFF_S	120
+
 #define ASSERT  assert     //ASSERT is available in the sensor firmware.  assert in the C++ analyser environment.
 
 #endif /* SRC_SYSTEM_CONFIGURATION_H_ */

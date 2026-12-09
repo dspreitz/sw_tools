@@ -60,6 +60,7 @@
 #include "persistent_data.h"
 #include "compass_calibrator_3D.h"
 #include "mutex_implementation.h"
+#include "takeoff_finder.h"
 #if EXPORT_PARQUET_FILE
 # include "parquet_export.h"
 # include "utc_time_of_week.h"
@@ -183,6 +184,24 @@ main (int argc, char *argv[])
     }
 
   in_file.seekg (0, ios::beg);
+
+  // pre-processing: skip the output before takeoff - OUTPUT_START_BEFORE_TAKEOFF_S
+  unsigned output_start_sample = 0;
+  unsigned sample_index = 0; // BASIC_SENSOR_DATA / IMU_DATA records, counted as in find_takeoff_sample
+#if OUTPUT_START_BEFORE_TAKEOFF_S > 0
+    {
+      const unsigned SAMPLES_BEFORE_TAKEOFF = OUTPUT_START_BEFORE_TAKEOFF_S * 100; // 100 Hz
+      unsigned takeoff_sample;
+      if (find_takeoff_sample (argv[1], takeoff_sample))
+	{
+	  output_start_sample = takeoff_sample > SAMPLES_BEFORE_TAKEOFF ? takeoff_sample - SAMPLES_BEFORE_TAKEOFF : 0;
+	  printf ("Takeoff at sample %u (%.1f min), output starts at sample %u (%.1f min)\n",
+		  takeoff_sample, takeoff_sample / 6000.0, output_start_sample, output_start_sample / 6000.0);
+	}
+      else
+	printf ("No takeoff found, all samples are written\n");
+    }
+#endif
 
   char buf[512];
   strcpy (buf, argv[1]);
@@ -462,6 +481,7 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case BASIC_SENSOR_DATA:
 	  {
+	    const bool write_output = sample_index++ >= output_start_sample;
 #if INJECT_EXTERNAL_WIND
 	    if( wind_file.is_open())
 	      {
@@ -513,6 +533,13 @@ main (int argc, char *argv[])
 	    timestamp_TOW += 10; // ms
 	    ++records;
 
+#if EXPORT_PARQUET_FILE
+	    const int32_t time_ms = utc_time_of_week.on_sample (basic_sample_clock_ms); // keep the clock running
+	    basic_sample_clock_ms += 10;
+#endif
+	    if (not write_output)
+	      break;
+
 	    organizer->report_data (state_vector);
 	    out_file.write ((const char*) &observations, sizeof(observations));
 	    out_file.write ((const char*) &external_induction_timed,
@@ -529,8 +556,7 @@ main (int argc, char *argv[])
 		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
 #endif
 #if EXPORT_PARQUET_FILE
-	    export_parquet_record (utc_time_of_week.on_sample (basic_sample_clock_ms));
-	    basic_sample_clock_ms += 10;
+	    export_parquet_record (time_ms);
 #endif
 	    ++records_out;
 	  }
@@ -538,6 +564,7 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case IMU_DATA:
 	  {
+	    const bool write_output = sample_index++ >= output_start_sample;
 	    if( organizer == 0) // need to wait until we are initialized
 	      break;
 
@@ -563,6 +590,12 @@ main (int argc, char *argv[])
 
 	    ++records;
 
+#if EXPORT_PARQUET_FILE
+	    const int32_t time_ms = utc_time_of_week.on_sample (imu_data.timestamp); // keep the clock running
+#endif
+	    if (not write_output)
+	      break;
+
 	    organizer->report_data ( state_vector);
 
 	    out_file.write ((const char*) &observations, sizeof(observations));
@@ -576,7 +609,7 @@ main (int argc, char *argv[])
 		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
 #endif
 #if EXPORT_PARQUET_FILE
-	    export_parquet_record (utc_time_of_week.on_sample (imu_data.timestamp));
+	    export_parquet_record (time_ms);
 #endif
 	    ++records_out;
 	  }
