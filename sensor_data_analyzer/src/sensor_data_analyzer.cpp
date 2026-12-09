@@ -32,8 +32,6 @@
 
 #include <iostream>
 #include <fstream>
-#include <chrono>
-#include <thread>
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
@@ -44,17 +42,11 @@
 #include "persistent_data.h"
 #include "EEPROM_emulation.h"
 #include "organizer.h"
-#include "NMEA_format.h"
 #include <fenv.h>
-#include "CAN_output.h"
-#include "NMEA_format.h"
-#include "TCP_server.h"
-#include "USB_serial.h"
+#include "generic_CAN_driver.h"
 #include "system_state.h"
 #include "magnetic_induction_report.h"
 #include "ascii_support.h"
-#include "CAN_socket_driver.h"
-#include "CAN_gateway.h"
 #include "abstract_EEPROM_storage.h"
 #include "flexible_log_file_implementation.h"
 #include "persistent_data.h"
@@ -89,6 +81,13 @@ void
 signal_logger_event (uint32_t event)
 {
 
+}
+
+// CAN output of the algorithm library: not used by the analyzer
+bool
+CAN_send (const CANpacket &p, unsigned)
+{
+  return true;
 }
 
 Mutex_Wrapper_Type my_mutex;
@@ -203,53 +202,6 @@ main (int argc, char *argv[])
     }
 #endif
 
-  char buf[512];
-  strcpy (buf, argv[1]);
-  strcat (buf, ".f");
-
-  char size_string[10];
-
-#if INJECT_EXTERNAL_WIND
-    {
-      if( wind_file.is_open())
-	{
-	itoa (
-	    (sizeof(measurement_data_t) + sizeof(float3vector)
-		+ sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
-		+ sizeof(state_vector_t)) / sizeof(uint32_t)
-		+ sizeof(float3vector) / sizeof(uint32_t)
-		+ 2 * sizeof(float) / sizeof(uint32_t),
-	    size_string, 10);
-	}
-      else
-	{
-	itoa (
-	    (sizeof(measurement_data_t) + sizeof(float3vector)
-		+ sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
-		+ sizeof(state_vector_t)) / sizeof(uint32_t)
-		+ sizeof(float3vector) / sizeof(uint32_t),
-	    size_string, 10);
-	}
-    }
-#else
-      {
-    itoa (
-	  (sizeof(measurement_data_t) + sizeof(float3vector)
-	      + sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
-	      + sizeof(state_vector_t)) / sizeof(uint32_t)
-	      + sizeof(float3vector) / sizeof(uint32_t),
-	  size_string, 10);
-      }
-#endif
-  strcat (buf, size_string);
-
-  ofstream out_file (buf, ios::out | ios::binary | ios::ate);
-  if (not out_file.is_open ())
-    {
-      cout << "Unable to open output file\n";
-      return -1;
-    }
-
   uint32_t *input_buffer = new uint32_t[MAX_SUPPORTED_RECORD_SIZE_WORDS];
   unsigned records = 0;
 
@@ -274,8 +226,7 @@ main (int argc, char *argv[])
   utc_time_of_week_t utc_time_of_week;
   int64_t basic_sample_clock_ms = 0; // sample clock of the old log format: 10 ms per sample
 
-  // One Parquet row per output sample: the .f record without the
-  // duplicated external induction at its end, plus time_ms.
+  // One Parquet row per output sample, column layout see parquet_export.h
   auto export_parquet_record = [&] (int32_t time_ms)
     {
       if (not parquet_file.is_open ())
@@ -546,20 +497,6 @@ main (int argc, char *argv[])
 	      break;
 
 	    organizer->report_data (state_vector);
-	    out_file.write ((const char*) &observations, sizeof(observations));
-	    out_file.write ((const char*) &external_induction_timed,
-			    sizeof(float3vector));
-	    out_file.write ((const char*) &coordinates, sizeof(coordinates));
-	    out_file.write ((const char*) &system_state, sizeof(system_state));
-	    out_file.write ((const char*) &state_vector,
-			    sizeof(state_vector_t));
-	    out_file.write ((const char*) &(external_induction_timed.induction),
-			    sizeof(float3vector));
-
-#if INJECT_EXTERNAL_WIND
-	    if( wind_file.is_open())
-		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
-#endif
 #if EXPORT_PARQUET_FILE
 	    export_parquet_record (time_ms);
 #endif
@@ -602,17 +539,6 @@ main (int argc, char *argv[])
 	      break;
 
 	    organizer->report_data ( state_vector);
-
-	    out_file.write ((const char*) &observations, sizeof(observations));
-	    out_file.write ((const char*) &external_induction_timed, sizeof(float3vector));
-	    out_file.write ((const char*) &coordinates, sizeof(coordinates));
-	    out_file.write ((const char*) &system_state, sizeof(system_state));
-	    out_file.write ((const char*) &state_vector,
-			    sizeof(state_vector_t));
-#if INJECT_EXTERNAL_WIND
-	    if( wind_file.is_open())
-		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
-#endif
 #if EXPORT_PARQUET_FILE
 	    export_parquet_record (time_ms);
 #endif
@@ -819,11 +745,11 @@ main (int argc, char *argv[])
 
   printf ("\n%d records in, %d ext_mag_records,  %d records out\n", records,
 	  x_mag_records, records_out);
-  out_file.close ();
 #if EXPORT_PARQUET_FILE
   parquet_file.close (); // explicitly: exit() below skips destructors
 #endif
 
+  char buf[512];
   strcpy (buf, argv[1]);
   char *p = strrchr (buf, '/');
   if (p == 0)

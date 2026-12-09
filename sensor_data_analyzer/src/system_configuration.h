@@ -29,8 +29,6 @@
 
 #define UNIX 1   // Indicates to the lib that running on Unix/Windows but not on stm32
 
-#define TCP_PORT 8880	// XCsoar wants this one
-
 #define DEVELOPMENT_ADDITIONS	1
 #define EEPROM_WRITES_LOGGED	1
 #define DISABLE_SAT_COMPASS	0
@@ -43,7 +41,7 @@
 
 #define EXPORT_PARQUET_FILE	1 // write <infile>.parquet, needs -larrow -lparquet
 
-// pre-processing: find the takeoff, write .f / .parquet output from this time before it
+// pre-processing: find the takeoff, write .parquet output from this time before it
 // (processing always starts at the file start); 0: write all samples
 #define OUTPUT_START_BEFORE_TAKEOFF_S	120
 

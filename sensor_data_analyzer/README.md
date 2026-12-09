@@ -1,76 +1,70 @@
 # Sensor Data Analyzer
 Software-In-The-Loop Simulator for the Larus Glider Flight Sensor
 
-* Eclipse CDT project for a headless program to **replay or process flight sensor data**
+* Headless program to **replay and process recorded flight sensor data** (`*.lrsx` log files, LRSX V1 and V2)
+  through the **Larus** flight-computer algorithms.
+* The output is a **Parquet file** `<infile>.parquet` containing raw measurements plus derived data,
+  one row per IMU sample (100 Hz).
 
-* The output can be either a binary file containing float32_t binary data (raw measurements plus derived data)
-
-* The program can also be used to **feed data in real-time to a XCsoar instance** on the PC or over the netword (Port 8880 TCP) in **OpenVario NMEA** format.
-* Optionally **CAN data** can be tunneled through a USART gateway (on /dev/ttyUSB0) to feed an external display. We use a modified AD57 from Air-Avionics.
-* On Linux generic CAN output to the can0 network interface is also supported. Configure the CAN interface with:  
-
-      sudo ip link set can0 up type can bitrate 1000000
-      sudo ifconfig can0 txqueuelen 1000
- 
 This software needs a subproject [lib](https://github.com/larus-breeze/sw_algorithms_lib) that contains the **Larus** flight-computer algorithms to be SIL-tested using this software.
 
 A Doxygen-generated documentation can be found [here](https://schaefer.eit.h-da.de/Larus_SIL/).
 
-### How to use it: 
-Import the project including the lib subproject using **Eclipse CDT** on a Linux machine, compile/link and run.
+### Prerequisites
+* C++ compiler (g++), CMake >= 3.16 or Eclipse CDT
+* Apache Arrow / Parquet C++ libraries, e.g. on Debian/Ubuntu:
 
-Or: Clone repository including the submodules using the **command line**: 
+      sudo apt install libarrow-dev libparquet-dev
 
+  (see [Apache Arrow install](https://arrow.apache.org/install/) for the package repository)
+
+### How to build
 **Step one:** Get the files for the project including the "lib"-subproject:
 
       git clone --recurse-submodules https://github.com/larus-breeze/sw_tools
-    
-**Step two:** Within an empty workspace in eclipse do:
- 
-      File/Import_General/Existing Projects into Workspace
 
-to set up your workspace with the Eclipse project for the Software in the loop SIL system.
-The root within Eclipse shall point to the directory "sensor_data_analyzer".
-"Search for nested projects" must be activated to resolve the library subproject.
-After that you will be able to say "build all" to compile and link the project.
-
-**Alternative to step two:** Build without Eclipse using CMake (Linux, Windows):
+**Step two, with CMake** (Linux, Windows):
 
       cmake -S sw_tools/sensor_data_analyzer -B build
       cmake --build build
 
 This creates the executable `larus_emulator` in the `build` directory.
 
+**Alternative to step two, with Eclipse CDT:** Within an empty workspace do:
 
-The program needs a **pair of files**  foo.f37 (or legacy .f50) and (same name) foo.EEPROM
+      File/Import_General/Existing Projects into Workspace
 
-The *.f37 file contains recorded flight data from the IMU, the pitot and static sensor and the (D-)GNSS
-in binary float32_t format, recorded with 100Hz.
+The root within Eclipse shall point to the directory "sensor_data_analyzer".
+"Search for nested projects" must be activated to resolve the library subproject.
+After that you will be able to say "build all" to compile and link the project.
+This creates the executable `sensor_data_analyzer` in `Release_Linux`.
 
-The EEPROM-file contains data describing the airplane and sensor, especially the rotation-angles
-to rotate the sensor coordinate system into the airframe's coordinates.
+### How to use it
+
+    larus_emulator infile.lrsx [configuration.lrsx] [ext_wind_file]
+
+* `infile.lrsx`: recorded flight data (IMU, pitot and static pressure, (D-)GNSS, external magnetometer).
+  The sensor and airframe configuration (e.g. the rotation angles from the sensor coordinate system
+  into the airframe's coordinates) is taken from the log file.
+* `configuration.lrsx` (optional): use this configuration instead of the one recorded in the log file.
+* `ext_wind_file` (optional): external wind (north, east) as binary float32 pairs, one per sample,
+  added as columns to the output.
+
+Output, written next to the input file:
+* `infile.lrsx.parquet`: the processing results. Writing starts 2 minutes before the detected takeoff,
+  see `OUTPUT_START_BEFORE_TAKEOFF_S` in `src/system_configuration.h` (0: write all samples).
+* `configuration.lrsx` and `config.EEPROM`: the configuration at the end of the run.
 
 Sample flight data can be found [here](https://schaefer.eit.h-da.de/Larus_SIL_testdata/)
 
-**Usage** for an offline run to test the algorithms: 
-
-    sensor_data_analyzer my_data_file.f37
-
-**Usage** for a real- time run to provide data for XCsoar on the PC or a smartphone: 
-
-    sensor_data_analyzer my_data_file.f37 3600
-    
-The "3600" - argument means: Go for real-time processing, skip the first flight hour and provide the output to a TCP-server on port 8880 on your PC.
-  
-The Doxygen-generated documentation of the simulator can be found [here](https://schaefer.eit.h-da.de/Larus_SIL/)
-
+Build-time options are collected in `src/system_configuration.h`.
 
 ### How to use on Windows
 - w64devkit recommended for compiling within Eclipse
-- The MiniGW linker requires to link this lib  -lws2_32  
-- In system_configuration.h  set #define _WIN32 1 
+- In system_configuration.h  set #define _WIN32 1
 
 ## Links
-Supported binary data formats are defined here: [Formats](../analysis/dataformats.py)
+The Parquet column layout is defined in `lib/parquet/larus_parquet_schema.h`
+and documented in `src/parquet_export.h`.
 
 The software is licensed under the GNU Public License V3.
