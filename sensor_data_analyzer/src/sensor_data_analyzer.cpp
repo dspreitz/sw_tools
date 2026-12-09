@@ -347,6 +347,11 @@ main (int argc, char *argv[])
       // verify the record's integrity
       data_size_words = flexible_log_file_t::verify_record_get_size (
 	  input_buffer, LRSX_file_format_version);
+
+      // the sensor writes the format-switch record already in the new format
+      if ((data_size_words == 0) and (record_header.record_type == FILE_FORMAT_VERSION))
+	data_size_words = flexible_log_file_t::verify_record_get_size (
+	    input_buffer, flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION);
       if (data_size_words == 0) // error, format not recognized
 	{
 	  printf ("\nBAD RECORD # %d, WRONG CRC, NODE=%08x \n", records,

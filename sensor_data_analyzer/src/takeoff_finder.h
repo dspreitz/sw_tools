@@ -52,6 +52,9 @@ inline bool find_takeoff_sample (const char *file_name, unsigned &takeoff_sample
 	break; // EOF
 
       unsigned data_size_words = flexible_log_file_t::verify_record_get_size (buffer, LRSX_file_format_version);
+      // the sensor writes the format-switch record already in the new format
+      if ((data_size_words == 0) and (header.record_type == FILE_FORMAT_VERSION))
+	data_size_words = flexible_log_file_t::verify_record_get_size (buffer, flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION);
       if (data_size_words == 0) // bad record, skipped as in the main pass
 	continue;
 
