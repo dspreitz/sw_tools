@@ -16,6 +16,8 @@ file(GLOB LIB_SOURCE_FILES CONFIGURE_DEPENDS
     lib/Output_Formatter/*.cpp
     lib/Persistent_Data/*.cpp
 )
+# CAN output is not used by the analyzer, and it needs a CAN_send() driver
+list(FILTER LIB_SOURCE_FILES EXCLUDE REGEX "/lib/Output_Formatter/CAN_output\\.cpp$")
 
 set(SOURCE_FILES
     src/sensor_data_analyzer.cpp

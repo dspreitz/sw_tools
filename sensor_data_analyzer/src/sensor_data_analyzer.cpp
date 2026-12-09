@@ -43,7 +43,6 @@
 #include "EEPROM_emulation.h"
 #include "organizer.h"
 #include <fenv.h>
-#include "generic_CAN_driver.h"
 #include "system_state.h"
 #include "magnetic_induction_report.h"
 #include "ascii_support.h"
@@ -81,13 +80,6 @@ void
 signal_logger_event (uint32_t event)
 {
 
-}
-
-// CAN output of the algorithm library: not used by the analyzer
-bool
-CAN_send (const CANpacket &p, unsigned)
-{
-  return true;
 }
 
 Mutex_Wrapper_Type my_mutex;
@@ -133,8 +125,7 @@ main (int argc, char *argv[])
 
 #ifndef _WIN32
   // avoid using FE_UNDERFLOW as it may occur occasionally when filters decay
-  feenableexcept( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW);
-//  feenableexcept ( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+  feenableexcept ( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
 #endif
 
   if ((argc != 2) and (argc != 3) and (argc != 4))
