@@ -233,8 +233,10 @@ main (int argc, char *argv[])
       p += sizeof(observations);
       memcpy (p, &(external_induction_timed.induction), sizeof(float3vector));
       p += sizeof(float3vector);
-      memcpy (p, &coordinates, sizeof(coordinates));
-      p += sizeof(coordinates);
+      // copy the GNSS coordinates without the trailing struct padding
+      constexpr size_t coordinates_size = offsetof(D_GNSS_coordinates_t, relPosHeading) + sizeof(float);
+      memcpy (p, &coordinates, coordinates_size);
+      p += coordinates_size;
       memcpy (p, &system_state, sizeof(system_state));
       p += sizeof(system_state);
       memcpy (p, &state_vector, sizeof(state_vector_t));
