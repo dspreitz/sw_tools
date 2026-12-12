@@ -40,6 +40,18 @@ jobs:
         with:
           submodules: recursive
 
+      # Arrow / Parquet for the Parquet output, from the Apache package
+      # repository as in sensor_data_analyzer/README.md (Ubuntu does not package them)
+      - name: Install Apache Arrow and Parquet
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -V ca-certificates lsb-release wget
+          deb="apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"
+          wget -q "https://packages.apache.org/artifactory/arrow/$(lsb_release --id --short | tr 'A-Z' 'a-z')/$deb"
+          sudo apt-get install -y -V "./$deb"
+          sudo apt-get update
+          sudo apt-get install -y -V libarrow-dev libparquet-dev
+
       - name: Configure
         run: cmake -S sensor_data_analyzer -B build -DCMAKE_BUILD_TYPE=Release
 
