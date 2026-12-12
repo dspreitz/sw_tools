@@ -10,25 +10,22 @@ endif()
 # Globbing keeps this list in sync with the library.
 file(GLOB LIB_SOURCE_FILES CONFIGURE_DEPENDS
     lib/ARM_math/*.c
-    lib/INSLIB/*.c
     lib/Generic_Algorithms/*.cpp
+    lib/INSLIB/*.c
     lib/NAV_Algorithms/*.cpp
     lib/Output_Formatter/*.cpp
     lib/Persistent_Data/*.cpp
 )
+# CAN output is not used by the analyzer, and it needs a CAN_send() driver
+list(FILTER LIB_SOURCE_FILES EXCLUDE REGEX "/lib/Output_Formatter/CAN_output\\.cpp$")
 
 set(SOURCE_FILES
     src/sensor_data_analyzer.cpp
     src/print_debug_information.cpp
 
-    Interfaces/CAN_socket_driver.cpp
     Interfaces/EEPROM_emulation.cpp
     Interfaces/flexible_log_file_implementation.cpp
     Interfaces/persistent_data_file_emulation.cpp
-    Interfaces/TCP_server.cpp
-
-    Communication/CAN_USB_gateway.cpp
-    Communication/USB_serial.cpp
 )
 
 set(HEADER_FILES
@@ -36,15 +33,13 @@ set(HEADER_FILES
     src/embedded_memory.h
     src/mainpage.h
     src/system_configuration.h
+    src/takeoff_finder.h
+    src/utc_time_of_week.h
 
-    Interfaces/CAN_socket_driver.h
     Interfaces/EEPROM_emulation.h
     Interfaces/flexible_log_file_implementation.h
     Interfaces/mutex_implementation.h
     Interfaces/persistent_data_file_emulation.h
-    Interfaces/TCP_server.h
-
-    Communication/USB_serial.h
 )
 
 add_executable(larus_emulator
@@ -56,7 +51,6 @@ add_executable(larus_emulator
 target_include_directories(larus_emulator PRIVATE
     src
     Interfaces
-    Communication
 
     lib/ARM_math
     lib/Generic_Algorithms
@@ -75,12 +69,27 @@ set_target_properties(larus_emulator PROPERTIES
 # the software CRC32 also on ARM hosts (the firmware uses the STM32 CRC unit)
 target_compile_definitions(larus_emulator PRIVATE CRC32_SOFTWARE)
 
-if (WIN32)
-  target_compile_definitions(larus_emulator PRIVATE _USE_MATH_DEFINES)   # necessary under C++17!
+# Parquet output (EXPORT_PARQUET_FILE in src/system_configuration.h).
+# Arrow requires C++20, so the exporter is a separate target and the
+# algorithm library above stays at the firmware's language version.
+# parquet_export.h is free of Arrow headers on purpose.
+find_package(Arrow REQUIRED)
+find_package(Parquet REQUIRED)
+
+add_library(parquet_export STATIC src/parquet_export.cpp src/parquet_export.h)
+target_include_directories(parquet_export PRIVATE src lib/parquet)
+set_target_properties(parquet_export PROPERTIES
+  CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS ON)
+if (TARGET Parquet::parquet_shared)
+  target_link_libraries(parquet_export PRIVATE Parquet::parquet_shared Arrow::arrow_shared)
+else()
+  target_link_libraries(parquet_export PRIVATE Parquet::parquet_static Arrow::arrow_static)
 endif()
 
-if (${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
-  target_compile_definitions(larus_emulator PRIVATE _WITH_USB2CAN)
+target_link_libraries(larus_emulator PRIVATE parquet_export)
+
+if (WIN32)
+  target_compile_definitions(larus_emulator PRIVATE _USE_MATH_DEFINES)   # necessary under C++17!
 endif()
 
 if (WIN32)
@@ -89,10 +98,6 @@ if (WIN32)
         ${CMAKE_CURRENT_SOURCE_DIR}/larus_emulator.vcxproj.user.in
         ${CMAKE_CURRENT_BINARY_DIR}/larus_emulator.vcxproj.user
     )
-endif()
-
-if (WIN32)
-    target_link_libraries(larus_emulator PRIVATE ws2_32)
 endif()
 
 if (NOT MSVC)

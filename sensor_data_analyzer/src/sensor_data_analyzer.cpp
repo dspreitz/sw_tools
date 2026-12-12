@@ -32,8 +32,6 @@
 
 #include <iostream>
 #include <fstream>
-#include <chrono>
-#include <thread>
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
@@ -44,22 +42,21 @@
 #include "persistent_data.h"
 #include "EEPROM_emulation.h"
 #include "organizer.h"
-#include "NMEA_format.h"
 #include <fenv.h>
-#include "CAN_output.h"
-#include "NMEA_format.h"
-#include "TCP_server.h"
-#include "USB_serial.h"
 #include "system_state.h"
 #include "magnetic_induction_report.h"
 #include "ascii_support.h"
-#include "CAN_socket_driver.h"
-#include "CAN_gateway.h"
 #include "abstract_EEPROM_storage.h"
 #include "flexible_log_file_implementation.h"
 #include "persistent_data.h"
 #include "compass_calibrator_3D.h"
 #include "mutex_implementation.h"
+#include "takeoff_finder.h"
+#if EXPORT_PARQUET_FILE
+# include "parquet_export.h"
+# include "utc_time_of_week.h"
+# include <string>
+#endif
 
 void print_flight_event_info( uint32_t data, unsigned time);
 
@@ -121,20 +118,14 @@ uint32_t fake_system_state // fake system state here in lack of hardware
 uint32_t UNIQUE_ID[4] =
   { 0x4711, 0, 0, 0 };
 
-int mach(int argc, char** argv);
-
 int
 main (int argc, char *argv[])
 {
-//  mach( argc, argv);
-//  exit (0);
-
   organizer_t *organizer=0;
 
 #ifndef _WIN32
   // avoid using FE_UNDERFLOW as it may occur occasionally when filters decay
-  feenableexcept( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW);
-//  feenableexcept ( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+  feenableexcept ( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
 #endif
 
   if ((argc != 2) and (argc != 3) and (argc != 4))
@@ -144,7 +135,7 @@ main (int argc, char *argv[])
     }
 
   bool start_with_given_configuration = false;
-  if (argc == 3)
+  if ((argc == 3) or (argc == 4))
     {
 	  read_permanent_data_file (argv[2]);
 	  start_with_given_configuration = true;
@@ -184,52 +175,23 @@ main (int argc, char *argv[])
 
   in_file.seekg (0, ios::beg);
 
-  char buf[512];
-  strcpy (buf, argv[1]);
-  strcat (buf, ".f");
-
-  char size_string[10];
-
-#if INJECT_EXTERNAL_WIND
+  // pre-processing: skip the output before takeoff - OUTPUT_START_BEFORE_TAKEOFF_S
+  unsigned output_start_sample = 0;
+  unsigned sample_index = 0; // BASIC_SENSOR_DATA / IMU_DATA records, counted as in find_takeoff_sample
+#if OUTPUT_START_BEFORE_TAKEOFF_S > 0
     {
-      if( wind_file.is_open())
+      const unsigned SAMPLES_BEFORE_TAKEOFF = OUTPUT_START_BEFORE_TAKEOFF_S * 100; // 100 Hz
+      unsigned takeoff_sample;
+      if (find_takeoff_sample (argv[1], takeoff_sample))
 	{
-	itoa (
-	    (sizeof(measurement_data_t) + sizeof(float3vector)
-		+ sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
-		+ sizeof(state_vector_t)) / sizeof(uint32_t)
-		+ sizeof(float3vector) / sizeof(uint32_t)
-		+ 2 * sizeof(float) / sizeof(uint32_t),
-	    size_string, 10);
+	  output_start_sample = takeoff_sample > SAMPLES_BEFORE_TAKEOFF ? takeoff_sample - SAMPLES_BEFORE_TAKEOFF : 0;
+	  printf ("Takeoff at sample %u (%.1f min), output starts at sample %u (%.1f min)\n",
+		  takeoff_sample, takeoff_sample / 6000.0, output_start_sample, output_start_sample / 6000.0);
 	}
       else
-	{
-	itoa (
-	    (sizeof(measurement_data_t) + sizeof(float3vector)
-		+ sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
-		+ sizeof(state_vector_t)) / sizeof(uint32_t)
-		+ sizeof(float3vector) / sizeof(uint32_t),
-	    size_string, 10);
-	}
+	printf ("No takeoff found, all samples are written\n");
     }
-#else
-      {
-    itoa (
-	  (sizeof(measurement_data_t) + sizeof(float3vector)
-	      + sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
-	      + sizeof(state_vector_t)) / sizeof(uint32_t)
-	      + sizeof(float3vector) / sizeof(uint32_t),
-	  size_string, 10);
-      }
 #endif
-  strcat (buf, size_string);
-
-  ofstream out_file (buf, ios::out | ios::binary | ios::ate);
-  if (not out_file.is_open ())
-    {
-      cout << "Unable to open output file\n";
-      return -1;
-    }
 
   uint32_t *input_buffer = new uint32_t[MAX_SUPPORTED_RECORD_SIZE_WORDS];
   unsigned records = 0;
@@ -240,6 +202,57 @@ main (int argc, char *argv[])
   unsigned GNSS_sample_number = 0;
   system_state = fake_system_state;
   magnetometer_data_timed_t external_induction_timed;
+
+#if EXPORT_PARQUET_FILE
+  bool parquet_with_external_wind = false;
+#if INJECT_EXTERNAL_WIND
+  parquet_with_external_wind = wind_file.is_open ();
+#endif
+  parquet_export_t parquet_file;
+  if (not parquet_file.open ((std::string (argv[1]) + ".parquet").c_str (),
+			     parquet_with_external_wind))
+    cout << "Parquet export disabled\n";
+
+  // time_ms column: UTC time of week, see utc_time_of_week.h
+  utc_time_of_week_t utc_time_of_week;
+  int64_t basic_sample_clock_ms = 0; // sample clock of the old log format: 10 ms per sample
+
+  // One Parquet row per output sample, column layout see parquet_export.h
+  auto export_parquet_record = [&] (int32_t time_ms)
+    {
+      if (not parquet_file.is_open ())
+	return;
+
+      uint32_t record[(sizeof(measurement_data_t) + sizeof(float3vector)
+	  + sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
+	  + sizeof(state_vector_t) + 2 * sizeof(float) + sizeof(int32_t))
+	  / sizeof(uint32_t)];
+      uint8_t *p = (uint8_t*) record;
+
+      memcpy (p, &observations, sizeof(observations));
+      p += sizeof(observations);
+      memcpy (p, &(external_induction_timed.induction), sizeof(float3vector));
+      p += sizeof(float3vector);
+      // copy the GNSS coordinates without the trailing struct padding
+      constexpr size_t coordinates_size = offsetof(D_GNSS_coordinates_t, relPosHeading) + sizeof(float);
+      memcpy (p, &coordinates, coordinates_size);
+      p += coordinates_size;
+      memcpy (p, &system_state, sizeof(system_state));
+      p += sizeof(system_state);
+      memcpy (p, &state_vector, sizeof(state_vector_t));
+      p += sizeof(state_vector_t);
+#if INJECT_EXTERNAL_WIND
+      if (parquet_with_external_wind)
+	{
+	  memcpy (p, &external_wind, 2 * sizeof(float));
+	  p += 2 * sizeof(float);
+	}
+#endif
+      memcpy (p, &time_ms, sizeof(time_ms));
+      p += sizeof(time_ms);
+      parquet_file.append (record, p - (uint8_t*) record);
+    };
+#endif
 
   record_header_t record_header;
   unsigned data_size_words;
@@ -285,6 +298,11 @@ main (int argc, char *argv[])
       // verify the record's integrity
       data_size_words = flexible_log_file_t::verify_record_get_size (
 	  input_buffer, LRSX_file_format_version);
+
+      // the sensor writes the format-switch record already in the new format
+      if ((data_size_words == 0) and (record_header.record_type == FILE_FORMAT_VERSION))
+	data_size_words = flexible_log_file_t::verify_record_get_size (
+	    input_buffer, flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION);
       if (data_size_words == 0) // error, format not recognized
 	{
 	  printf ("\nBAD RECORD # %d, WRONG CRC, NODE=%08x \n", records,
@@ -419,6 +437,7 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case BASIC_SENSOR_DATA:
 	  {
+	    const bool write_output = sample_index++ >= output_start_sample;
 #if INJECT_EXTERNAL_WIND
 	    if( wind_file.is_open())
 	      {
@@ -470,20 +489,16 @@ main (int argc, char *argv[])
 	    timestamp_TOW += 10; // ms
 	    ++records;
 
-	    organizer->report_data (state_vector);
-	    out_file.write ((const char*) &observations, sizeof(observations));
-	    out_file.write ((const char*) &external_induction_timed,
-			    sizeof(float3vector));
-	    out_file.write ((const char*) &coordinates, sizeof(coordinates));
-	    out_file.write ((const char*) &system_state, sizeof(system_state));
-	    out_file.write ((const char*) &state_vector,
-			    sizeof(state_vector_t));
-	    out_file.write ((const char*) &(external_induction_timed.induction),
-			    sizeof(float3vector));
+#if EXPORT_PARQUET_FILE
+	    const int32_t time_ms = utc_time_of_week.on_sample (basic_sample_clock_ms); // keep the clock running
+	    basic_sample_clock_ms += 10;
+#endif
+	    if (not write_output)
+	      break;
 
-#if INJECT_EXTERNAL_WIND
-	    if( wind_file.is_open())
-		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
+	    organizer->report_data (state_vector);
+#if EXPORT_PARQUET_FILE
+	    export_parquet_record (time_ms);
 #endif
 	    ++records_out;
 	  }
@@ -491,6 +506,7 @@ main (int argc, char *argv[])
 // ***********************************************************************************************************
 	case IMU_DATA:
 	  {
+	    const bool write_output = sample_index++ >= output_start_sample;
 	    if( organizer == 0) // need to wait until we are initialized
 	      break;
 
@@ -516,17 +532,15 @@ main (int argc, char *argv[])
 
 	    ++records;
 
-	    organizer->report_data ( state_vector);
+#if EXPORT_PARQUET_FILE
+	    const int32_t time_ms = utc_time_of_week.on_sample (imu_data.timestamp); // keep the clock running
+#endif
+	    if (not write_output)
+	      break;
 
-	    out_file.write ((const char*) &observations, sizeof(observations));
-	    out_file.write ((const char*) &external_induction_timed, sizeof(float3vector));
-	    out_file.write ((const char*) &coordinates, sizeof(coordinates));
-	    out_file.write ((const char*) &system_state, sizeof(system_state));
-	    out_file.write ((const char*) &state_vector,
-			    sizeof(state_vector_t));
-#if INJECT_EXTERNAL_WIND
-	    if( wind_file.is_open())
-		    out_file.write ((const char*) &(external_wind), 2 * sizeof(float));
+	    organizer->report_data ( state_vector);
+#if EXPORT_PARQUET_FILE
+	    export_parquet_record (time_ms);
 #endif
 	    ++records_out;
 	  }
@@ -638,6 +652,9 @@ main (int argc, char *argv[])
 	    new_input.type = D_GNSS_DATA;
 	    new_input.data = &coordinates;
 	    organizer->on_new_information (new_input);
+#if EXPORT_PARQUET_FILE
+	    utc_time_of_week.on_GNSS (coordinates);
+#endif
 
 	    state_vector.satfix = coordinates.sat_fix_type;
 
@@ -685,6 +702,9 @@ main (int argc, char *argv[])
 	    new_input.type = D_GNSS_DATA; // always report as d-GNSS !
 	    new_input.data = &coordinates;
 	    organizer->on_new_information (new_input);
+#if EXPORT_PARQUET_FILE
+	    utc_time_of_week.on_GNSS (coordinates);
+#endif
 
 	    state_vector.satfix = coordinates.sat_fix_type;
 
@@ -730,8 +750,11 @@ main (int argc, char *argv[])
 
   printf ("\n%d records in, %d ext_mag_records,  %d records out\n", records,
 	  x_mag_records, records_out);
-  out_file.close ();
+#if EXPORT_PARQUET_FILE
+  parquet_file.close (); // explicitly: exit() below skips destructors
+#endif
 
+  char buf[512];
   strcpy (buf, argv[1]);
   char *p = strrchr (buf, '/');
   if (p == 0)
