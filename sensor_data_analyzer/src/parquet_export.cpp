@@ -48,6 +48,8 @@ variometer_fields ()
       { "netto_reference", larus::DType::f4, "TE vario (uncompensated + speed compensation) - polar sink" },
       { "dev_alpha_eff", larus::DType::f4, "learned angle of attack + mounting angle, rad" },
       { "vario_pressure_unfiltered", larus::DType::f4, "pressure vario before the Vario_P_TC filter" },
+      { "vario_pressure_pure", larus::DType::f4, "old-fashioned pure pressure vario d/dt( h_pressure + TAS^2/2g), pt2 filter t63 = 2 s" },
+      { "vario_pressure_pure_unfiltered", larus::DType::f4, "old-fashioned pure pressure vario before the filter" },
     };
   return v;
 }
