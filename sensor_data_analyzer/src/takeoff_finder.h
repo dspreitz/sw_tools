@@ -73,10 +73,9 @@ inline bool find_takeoff_sample (const char *file_name, unsigned &takeoff_sample
 	case GNSS_DATA:
 	case D_GNSS_DATA:
 	  {
-	    D_GNSS_coordinates_t c;
-	    memset (&c, 0, sizeof(c));
+	    D_GNSS_coordinates_t c {}; // a shorter GNSS_DATA record leaves the rest zero
 	    unsigned size = data_size_words * sizeof(uint32_t);
-	    memcpy (&c, buffer + 1, size < sizeof(c) ? size : sizeof(c));
+	    memcpy ((uint8_t*) &c, buffer + 1, size < sizeof(c) ? size : sizeof(c));
 
 	    float ground_speed = sqrtf (c.velocity[NORTH] * c.velocity[NORTH] + c.velocity[EAST] * c.velocity[EAST]);
 	    if (((c.sat_fix_type & 0x03) == SAT_FIX_NONE) or (ground_speed < AIRBORNE_TRIGGER_SPEED))

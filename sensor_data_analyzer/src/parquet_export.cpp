@@ -50,6 +50,8 @@ variometer_fields ()
       { "vario_pressure_unfiltered", larus::DType::f4, "pressure vario before the Vario_P_TC filter" },
       { "vario_pressure_pure", larus::DType::f4, "old-fashioned pure pressure vario d/dt( h_pressure + TAS^2/2g), pt2 filter t63 = 2 s" },
       { "vario_pressure_pure_unfiltered", larus::DType::f4, "old-fashioned pure pressure vario before the filter" },
+      { "vario_uncompensated_udu", larus::DType::f4, "uncompensated variometer from KalmanVario_UDU (time-varying gain, GNSS delay compensated), 0 if not running" },
+      { "dev_udu_acc_correction", larus::DType::f4, "KalmanVario_UDU correction of the vertical acceleration (bias, attitude error), m/s^2 down" },
     };
   return v;
 }

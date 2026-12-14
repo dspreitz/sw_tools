@@ -46,6 +46,8 @@
 #define UNCOMPENSATED_VARIO_FROM_INS_VEL 0  // 1: vertical speed and net vertical acceleration from ins_vel instead of KalmanVario_GNSS (tested: worse)
 #endif
 
+#define KALMAN_VARIO_UDU	1 // run KalmanVario_UDU_t (time-varying gain, INSLIB UDU) next to KalmanVario_GNSS, comparison only
+
 #define EXPORT_PARQUET_FILE	1 // write <infile>.parquet, needs -larrow -lparquet
 
 // pre-processing: find the takeoff, write .parquet output from this time before it
