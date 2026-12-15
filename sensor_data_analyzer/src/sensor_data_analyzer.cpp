@@ -130,7 +130,7 @@ main (int argc, char *argv[])
 
   if ((argc != 2) and (argc != 3) and (argc != 4))
     {
-      printf ("usage: %s infile.lrsx [configuration.lrsx] [ext_wind_file]\n", argv[0]);
+      printf ("usage: %s infile.lrsx [configuration.lrsx]\n", argv[0]);
       return -1;
     }
 
@@ -152,18 +152,6 @@ main (int argc, char *argv[])
 	  (uint32_t*) permanent_data_file_storage,
 	  (uint32_t*) permanent_data_file_storage + EEPROM_FILE_SYSTEM_SIZE);
       start_with_given_configuration = false;
-    }
-
-  ifstream wind_file;
-  if( argc == 4)
-    {
-      wind_file.open( argv[3], ios::in | ios::binary | ios::ate);
-      if (not wind_file.is_open ())
-        {
-          cout << "Unable to open wind file";
-          return -1;
-        }
-      wind_file.seekg (0, ios::beg);
     }
 
   ifstream in_file (argv[1], ios::in | ios::binary | ios::ate);
