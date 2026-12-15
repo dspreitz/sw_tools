@@ -53,6 +53,7 @@ variometer_fields ()
       { "vario_uncompensated_udu", larus::DType::f4, "uncompensated variometer from KalmanVario_UDU (time-varying gain, GNSS delay compensated), 0 if not running" },
       { "dev_udu_acc_correction", larus::DType::f4, "KalmanVario_UDU correction of the vertical acceleration (bias, attitude error), m/s^2 down" },
       { "vario_udu", larus::DType::f4, "TEK variometer from KalmanVario_UDU: same speed compensation and pressure-vario fallback as vario, VARIO_TC filtered, 0 if not running" },
+      { "gnss_ins_altitude_msl", larus::DType::f4, "GNSS + INS fused altitude MSL from KalmanVario_GNSS (GNSS MSL altitude, vertical INS acceleration), m, up positive" },
     };
   return v;
 }
