@@ -213,7 +213,7 @@ main (int argc, char *argv[])
 
       uint32_t record[(sizeof(measurement_data_t) + sizeof(float3vector)
 	  + sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
-	  + sizeof(state_vector_t) + 2 * sizeof(float) + 14 * sizeof(float) + sizeof(int32_t))
+	  + sizeof(state_vector_t) + 2 * sizeof(float) + 12 * sizeof(float) + sizeof(int32_t))
 	  / sizeof(uint32_t)];
       uint8_t *p = (uint8_t*) record;
 
@@ -239,19 +239,14 @@ main (int argc, char *argv[])
       const navigator_t &navigator = organizer->get_navigator ();
       const variometer_t &variometer = navigator.get_variometer ();
       const netto_vario_t &netto = navigator.get_netto_vario ();
-      const float variometer_signals[14] =
+      const float variometer_signals[12] =
 	{ variometer.get_speed_compensation (3), variometer.get_speed_compensation (4),
 	    variometer.get_vario_uncompensated_ins (), navigator.get_speed_compensator_wind ()[DOWN],
 	    netto.get_netto_raw (), netto.get_netto_reference (), netto.get_alpha_eff (),
 	    variometer.get_vario_pressure_unfiltered (),
 	    navigator.get_pressure_vario ().get_vario (), navigator.get_pressure_vario ().get_vario_unfiltered (),
-#if KALMAN_VARIO_UDU
-	    variometer.get_vario_uncompensated_UDU (), variometer.get_acceleration_correction_UDU (),
-	    variometer.get_vario_UDU (),
-#else
-	    0.0f, 0.0f, 0.0f,
-#endif
-	    variometer.get_filtered_GNSS_altitude () // KalmanVario_GNSS: GNSS MSL altitude + INS vertical acceleration, up positive
+	    variometer.get_vertical_acceleration_correction (),
+	    variometer.get_filtered_GNSS_altitude () // GNSS MSL altitude + INS vertical acceleration, up positive
 	};
       memcpy (p, variometer_signals, sizeof(variometer_signals));
       p += sizeof(variometer_signals);
