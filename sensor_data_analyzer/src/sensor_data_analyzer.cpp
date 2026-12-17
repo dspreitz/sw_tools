@@ -52,6 +52,7 @@
 #include "compass_calibrator_3D.h"
 #include "mutex_implementation.h"
 #include "takeoff_finder.h"
+#include "pitot_offset_finder.h"
 #if EXPORT_PARQUET_FILE
 # include "parquet_export.h"
 # include "utc_time_of_week.h"
@@ -118,6 +119,84 @@ uint32_t fake_system_state // fake system state here in lack of hardware
 uint32_t UNIQUE_ID[4] =
   { 0x4711, 0, 0, 0 };
 
+//! optional sensor orientation override from the command line: -r=roll -p=pitch -y=yaw / degrees
+struct orientation_override_t
+{
+  bool active[3] = { false, false, false };
+  float degrees[3] = { 0.0f, 0.0f, 0.0f };
+} orientation_override;
+
+//! remove "-r=", "-p=", "-y=" options from argv, return false on a malformed option
+static bool
+parse_orientation_options (int &argc, char *argv[])
+{
+  const char option[3] = { 'r', 'p', 'y' };
+  int out = 1;
+  for (int in = 1; in < argc; ++in)
+    {
+      const char *a = argv[in];
+      bool is_option = false;
+      for (unsigned i = 0; i < 3; ++i)
+	if (a[0] == '-' and a[1] == option[i] and a[2] == '=')
+	  {
+	    char *end;
+	    orientation_override.degrees[i] = strtof (a + 3, &end);
+	    if (end == a + 3 or *end != 0)
+	      return false;
+	    orientation_override.active[i] = true;
+	    is_option = true;
+	  }
+      if (not is_option)
+	argv[out++] = argv[in];
+    }
+  argc = out;
+  return true;
+}
+
+//! pitot offset measured before takeoff (find_pitot_offset), used if constant
+pitot_offset_result_t pitot_offset_override;
+
+//! store a configuration value (float, SI units / radians) into the permanent data file:
+//! configuration() reads from there and configuration.lrsx / config.EEPROM are written from there.
+//! (write_EEPROM_value() is a no-op stub in the analyzer.) @return true on error
+static bool
+store_configuration_value (EEPROM_PARAMETER_ID id, float value)
+{
+  if (permanent_data_file.store_data (id, 1, &value) == 0)
+    return true;
+  float check;
+  return read_EEPROM_value (id, check) or (check != value);
+}
+
+//! overwrite sensor orientation and pitot offset in the permanent data file,
+//! call before organizer->initialize_before_measurement()
+static void
+apply_configuration_override (void)
+{
+  const EEPROM_PARAMETER_ID id[3] = { SENS_TILT_ROLL, SENS_TILT_PITCH, SENS_TILT_YAW };
+  const char *name[3] = { "roll", "pitch", "yaw" };
+  for (unsigned i = 0; i < 3; ++i)
+    if (orientation_override.active[i])
+      {
+	if (store_configuration_value (id[i], orientation_override.degrees[i] * M_PI_F / 180.0f))
+	  printf ("Sensor orientation override: writing %s failed\n", name[i]);
+	else
+	  printf ("Sensor orientation override: %s = %.3f deg\n", name[i], orientation_override.degrees[i]);
+      }
+
+  if (pitot_offset_override.constant)
+    {
+      float EEPROM_offset = 0.0f;
+      (void) read_EEPROM_value (PITOT_OFFSET, EEPROM_offset);
+      // the sensor's EEPROM holds whole Pa only: round here
+      if (store_configuration_value (PITOT_OFFSET, roundf (pitot_offset_override.mean)))
+	printf ("Pitot offset override: writing failed\n");
+      else
+	printf ("Pitot offset override: %.0f Pa (measured %.2f Pa, EEPROM had %.0f Pa)\n",
+		roundf (pitot_offset_override.mean), pitot_offset_override.mean, EEPROM_offset);
+    }
+}
+
 int
 main (int argc, char *argv[])
 {
@@ -128,10 +207,38 @@ main (int argc, char *argv[])
   feenableexcept ( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
 #endif
 
-  if ((argc != 2) and (argc != 3) and (argc != 4))
+  if ((not parse_orientation_options (argc, argv)) or ((argc != 2) and (argc != 3) and (argc != 4)))
     {
-      printf ("usage: %s infile.lrsx [configuration.lrsx]\n", argv[0]);
+      printf ("usage: %s [-r=roll] [-p=pitch] [-y=yaw] infile.lrsx [configuration.lrsx]\n"
+	      "  -r -p -y: sensor orientation / degrees, overrides the EEPROM data\n"
+	      "  the pitot offset is measured before takeoff and overrides the EEPROM data if constant\n", argv[0]);
       return -1;
+    }
+
+  // pre-processing: find the takeoff, skip the output before takeoff - OUTPUT_START_BEFORE_TAKEOFF_S,
+  // measure the pitot offset before takeoff
+  unsigned output_start_sample = 0;
+  unsigned sample_index = 0; // BASIC_SENSOR_DATA / IMU_DATA records, counted as in find_takeoff_sample
+    {
+      unsigned takeoff_sample;
+      if (find_takeoff_sample (argv[1], takeoff_sample))
+	{
+#if OUTPUT_START_BEFORE_TAKEOFF_S > 0
+	  const unsigned SAMPLES_BEFORE_TAKEOFF = OUTPUT_START_BEFORE_TAKEOFF_S * 100; // 100 Hz
+	  output_start_sample = takeoff_sample > SAMPLES_BEFORE_TAKEOFF ? takeoff_sample - SAMPLES_BEFORE_TAKEOFF : 0;
+#endif
+	  printf ("Takeoff at sample %u (%.1f min), output starts at sample %u (%.1f min)\n",
+		  takeoff_sample, takeoff_sample / 6000.0, output_start_sample, output_start_sample / 6000.0);
+
+	  pitot_offset_result_t &p = pitot_offset_override;
+	  if (find_pitot_offset (argv[1], takeoff_sample, p))
+	    printf ("Pitot before takeoff: %u samples, mean %.2f Pa, stddev %.2f Pa, half difference %+.2f Pa -> %s\n",
+		    p.samples, p.mean, p.stddev, p.half_difference, p.constant ? "constant, used as offset" : "not constant, EEPROM offset kept");
+	  else
+	    printf ("Pitot before takeoff: no standstill data, EEPROM offset kept\n");
+	}
+      else
+	printf ("No takeoff found, all samples are written, EEPROM pitot offset kept\n");
     }
 
   bool start_with_given_configuration = false;
@@ -141,6 +248,7 @@ main (int argc, char *argv[])
 	  start_with_given_configuration = true;
 	    if( organizer == 0)
 	      organizer = new organizer_t( coordinates, observations);
+	  apply_configuration_override ();
 	  organizer->initialize_before_measurement ();
     }
   else
@@ -162,24 +270,6 @@ main (int argc, char *argv[])
     }
 
   in_file.seekg (0, ios::beg);
-
-  // pre-processing: skip the output before takeoff - OUTPUT_START_BEFORE_TAKEOFF_S
-  unsigned output_start_sample = 0;
-  unsigned sample_index = 0; // BASIC_SENSOR_DATA / IMU_DATA records, counted as in find_takeoff_sample
-#if OUTPUT_START_BEFORE_TAKEOFF_S > 0
-    {
-      const unsigned SAMPLES_BEFORE_TAKEOFF = OUTPUT_START_BEFORE_TAKEOFF_S * 100; // 100 Hz
-      unsigned takeoff_sample;
-      if (find_takeoff_sample (argv[1], takeoff_sample))
-	{
-	  output_start_sample = takeoff_sample > SAMPLES_BEFORE_TAKEOFF ? takeoff_sample - SAMPLES_BEFORE_TAKEOFF : 0;
-	  printf ("Takeoff at sample %u (%.1f min), output starts at sample %u (%.1f min)\n",
-		  takeoff_sample, takeoff_sample / 6000.0, output_start_sample, output_start_sample / 6000.0);
-	}
-      else
-	printf ("No takeoff found, all samples are written\n");
-    }
-#endif
 
   uint32_t *input_buffer = new uint32_t[MAX_SUPPORTED_RECORD_SIZE_WORDS];
   unsigned records = 0;
@@ -374,6 +464,7 @@ main (int argc, char *argv[])
 	    if( organizer == 0)
 	      organizer = new organizer_t( coordinates, observations);
 
+	    apply_configuration_override ();
 	    organizer->initialize_before_measurement ();
 
 	  }
@@ -412,6 +503,7 @@ main (int argc, char *argv[])
 		if( organizer == 0)
 		  organizer = new organizer_t( coordinates, observations);
 
+		apply_configuration_override ();
 		organizer->initialize_before_measurement ();
 	      }
 
