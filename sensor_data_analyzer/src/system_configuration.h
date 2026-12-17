@@ -34,16 +34,10 @@
 #define DISABLE_SAT_COMPASS	0
 #define PRINT_3D_MAG_PARAMETERS	1
 
-#define INJECT_EXTERNAL_WIND	0
-
 #define INS_VEL_2ND_AHRS	1 // second AHRS = INSLIB ins_vel Kalman filter
 #define INS_VEL_MAIN_AHRS	1 // ... and swapped with the first one
 #ifndef BLIND_2ND_AHRS
 #define BLIND_2ND_AHRS		1 // AHRS_type runs GNSS-free (update_blind) and feeds the pressure vario
-#endif
-
-#ifndef UNCOMPENSATED_VARIO_FROM_INS_VEL
-#define UNCOMPENSATED_VARIO_FROM_INS_VEL 0  // 1: vertical speed and net vertical acceleration from ins_vel instead of KalmanVario_GNSS (tested: worse)
 #endif
 
 #define EXPORT_PARQUET_FILE	1 // write <infile>.parquet, needs -larrow -lparquet

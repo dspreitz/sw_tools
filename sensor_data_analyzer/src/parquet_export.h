@@ -10,13 +10,12 @@
 #include <cstddef>
 #include <memory>
 
-// Column layout: .f124 (lib/parquet/larus_parquet_schema.h),
-// optionally followed by the injected external wind (north, east),
-// followed by speed compensation types 4 and 5, the ins_vel uncompensated vario
+// Column layout: DataAnalyzer() (lib/parquet/larus_parquet_schema.h, = the present state_vector_t),
+// followed by speed compensation type 4, the ins_vel uncompensated vario
 // the vertical speed compensator wind, the experimental netto vario
 // the unfiltered pressure vario and the old-fashioned pure pressure vario,
 // the GNSS vario's acceleration correction and the GNSS + INS fused MSL altitude
-// (not in state_vector_t, which is the .f124 layout),
+// (not in state_vector_t),
 // followed by time_ms (int32, UTC time of week, see utc_time_of_week.h).
 //
 // No Arrow headers here on purpose: persistent_data.h does "#define READ true",
@@ -27,7 +26,7 @@ public:
   parquet_export_t ();
   ~parquet_export_t ();
 
-  bool open (const char *path, bool with_external_wind);
+  bool open (const char *path);
   // record: packed binary record, must be exactly record_size() bytes
   bool append (const void *record, size_t size_bytes);
   bool close ();

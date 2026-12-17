@@ -62,14 +62,11 @@
 void print_flight_event_info( uint32_t data, unsigned time);
 
 #define MAX_SUPPORTED_RECORD_SIZE_WORDS 256
+#define VARIOMETER_SIGNALS 11 // Parquet columns appended after state_vector_t, see parquet_export.h
 #define PRINT_GNSS_RATE 0
 #define HONORIZE_EXTERNAL_INDUCTION 1
 uint32_t buffer[128];
 flexible_log_file_implementation_t flex_file (buffer, 128);
-
-#if INJECT_EXTERNAL_WIND
-float3vector external_wind;
-#endif
 
 bool
 write_block (uint32_t *p_data, uint32_t size_words)
@@ -207,7 +204,7 @@ main (int argc, char *argv[])
   feenableexcept ( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
 #endif
 
-  if ((not parse_orientation_options (argc, argv)) or ((argc != 2) and (argc != 3) and (argc != 4)))
+  if ((not parse_orientation_options (argc, argv)) or ((argc != 2) and (argc != 3)))
     {
       printf ("usage: %s [-r=roll] [-p=pitch] [-y=yaw] infile.lrsx [configuration.lrsx]\n"
 	      "  -r -p -y: sensor orientation / degrees, overrides the EEPROM data\n"
@@ -242,7 +239,7 @@ main (int argc, char *argv[])
     }
 
   bool start_with_given_configuration = false;
-  if ((argc == 3) or (argc == 4))
+  if (argc == 3)
     {
 	  read_permanent_data_file (argv[2]);
 	  start_with_given_configuration = true;
@@ -282,14 +279,22 @@ main (int argc, char *argv[])
   magnetometer_data_timed_t external_induction_timed;
 
 #if EXPORT_PARQUET_FILE
-  bool parquet_with_external_wind = false;
-#if INJECT_EXTERNAL_WIND
-  parquet_with_external_wind = wind_file.is_open ();
-#endif
   parquet_export_t parquet_file;
-  if (not parquet_file.open ((std::string (argv[1]) + ".parquet").c_str (),
-			     parquet_with_external_wind))
+  if (not parquet_file.open ((std::string (argv[1]) + ".parquet").c_str ()))
     cout << "Parquet export disabled\n";
+  else
+    {
+      // the schema must match the record packed below, field by field
+      const size_t record_bytes = sizeof(observations) + sizeof(float3vector)
+	  + offsetof(D_GNSS_coordinates_t, relPosHeading) + sizeof(float) + sizeof(system_state)
+	  + sizeof(state_vector_t) + VARIOMETER_SIGNALS * sizeof(float) + sizeof(int32_t);
+      if (parquet_file.record_size () != record_bytes)
+	{
+	  cout << "Parquet schema (" << parquet_file.record_size () << " bytes) does not match the record ("
+	      << record_bytes << " bytes): Parquet export disabled\n";
+	  parquet_file.close ();
+	}
+    }
 
   // time_ms column: UTC time of week, see utc_time_of_week.h
   utc_time_of_week_t utc_time_of_week;
@@ -303,7 +308,7 @@ main (int argc, char *argv[])
 
       uint32_t record[(sizeof(measurement_data_t) + sizeof(float3vector)
 	  + sizeof(D_GNSS_coordinates_t) + sizeof(uint32_t)
-	  + sizeof(state_vector_t) + 2 * sizeof(float) + 12 * sizeof(float) + sizeof(int32_t))
+	  + sizeof(state_vector_t) + VARIOMETER_SIGNALS * sizeof(float) + sizeof(int32_t))
 	  / sizeof(uint32_t)];
       uint8_t *p = (uint8_t*) record;
 
@@ -319,18 +324,11 @@ main (int argc, char *argv[])
       p += sizeof(system_state);
       memcpy (p, &state_vector, sizeof(state_vector_t));
       p += sizeof(state_vector_t);
-#if INJECT_EXTERNAL_WIND
-      if (parquet_with_external_wind)
-	{
-	  memcpy (p, &external_wind, 2 * sizeof(float));
-	  p += 2 * sizeof(float);
-	}
-#endif
       const navigator_t &navigator = organizer->get_navigator ();
       const variometer_t &variometer = navigator.get_variometer ();
       const netto_vario_t &netto = navigator.get_netto_vario ();
-      const float variometer_signals[12] =
-	{ variometer.get_speed_compensation (3), variometer.get_speed_compensation (4),
+      const float variometer_signals[VARIOMETER_SIGNALS] =
+	{ variometer.get_speed_compensation (3),
 	    variometer.get_vario_uncompensated_ins (), navigator.get_speed_compensator_wind ()[DOWN],
 	    netto.get_netto_raw (), netto.get_netto_reference (), netto.get_alpha_eff (),
 	    variometer.get_vario_pressure_unfiltered (),
@@ -394,17 +392,6 @@ main (int argc, char *argv[])
 		  input_buffer[0]);
 	  continue;
 	}
-
-#if 0 // monitor advance
-      static unsigned linecount = 0;
-      printf( "%02x ", record_header.record_type);
-      ++linecount;
-      if( linecount == 50)
-	{
-	  linecount = 0;
-	  printf( "\n");
-	}
-#endif
 
       switch (record_header.record_type)
 	{
@@ -525,16 +512,6 @@ main (int argc, char *argv[])
 	case BASIC_SENSOR_DATA:
 	  {
 	    const bool write_output = sample_index++ >= output_start_sample;
-#if INJECT_EXTERNAL_WIND
-	    if( wind_file.is_open())
-	      {
-		float wind[3] = {0};
-
-		if( not wind_file.read ((char*) & wind, 2 * sizeof(float32_t)))
-		    break;
-		external_wind = wind;
-	      }
-#endif
 	    if( organizer == 0) // need to wait until we are initialized
 	      break;
 
@@ -740,8 +717,6 @@ main (int argc, char *argv[])
 	    utc_time_of_week.on_GNSS (coordinates);
 #endif
 
-	    state_vector.satfix = coordinates.sat_fix_type;
-
 	    timestamp_TOW =
 		coordinates.day * 24
 		+ coordinates.hour;
@@ -787,8 +762,6 @@ main (int argc, char *argv[])
 #if EXPORT_PARQUET_FILE
 	    utc_time_of_week.on_GNSS (coordinates);
 #endif
-
-	    state_vector.satfix = coordinates.sat_fix_type;
 
 	    timestamp_TOW =
 		coordinates.day * 24
@@ -836,13 +809,11 @@ main (int argc, char *argv[])
   parquet_file.close (); // explicitly: exit() below skips destructors
 #endif
 
-  char buf[512];
-  strcpy (buf, argv[1]);
-  char *p = strrchr (buf, '/');
-  if (p == 0)
-    exit (1);
-  *p = 0;
-  write_EEPROM_dump (buf);
+  // configuration output next to the input file, "." if the input path has no directory
+  std::string directory (argv[1]);
+  const size_t slash = directory.rfind ('/');
+  directory = (slash == std::string::npos) ? std::string (".") : directory.substr (0, slash);
+  write_EEPROM_dump (&directory[0]);
   write_permanent_data_file (argv[1]);
 
   exit (0);

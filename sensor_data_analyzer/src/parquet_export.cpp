@@ -25,23 +25,11 @@ namespace
 {
 
 const larus::FieldList&
-external_wind_fields ()
-{
-  static const larus::FieldList v =
-    {
-      { "external_wind_north", larus::DType::f4, "injected external wind north" },
-      { "external_wind_east", larus::DType::f4, "injected external wind east" },
-    };
-  return v;
-}
-
-const larus::FieldList&
 variometer_fields ()
 {
   static const larus::FieldList v =
     {
       { "dev_speed_comp_4", larus::DType::f4, "speed compensation type 4: projected along the heading" },
-      { "dev_speed_comp_5", larus::DType::f4, "speed compensation type 5: ins_vel velocity and acceleration" },
       { "vario_uncompensated_ins", larus::DType::f4, "uncompensated variometer from the ins_vel vertical velocity" },
       { "dev_vario_wind_down", larus::DType::f4, "speed compensator wind (circle average when circling) down" },
       { "netto_vario_kinematic", larus::DType::f4, "experimental netto vario: vertical air velocity (TAS, attitude, learned alpha) - vertical ground velocity" },
@@ -169,7 +157,7 @@ parquet_export_t::~parquet_export_t ()
 }
 
 bool
-parquet_export_t::open (const char *path, bool with_external_wind)
+parquet_export_t::open (const char *path)
 {
   close ();
   implementation &d = *impl;
@@ -177,13 +165,8 @@ parquet_export_t::open (const char *path, bool with_external_wind)
   d.rows_written = 0;
   try
     {
-      std::string format = ".f124";
-      d.fields = larus::DataF124 ();
-      if (with_external_wind)
-	{
-	  d.fields = d.fields + external_wind_fields ();
-	  format += "+external_wind";
-	}
+      std::string format = "analyzer";
+      d.fields = larus::DataAnalyzer ();
       d.fields = d.fields + variometer_fields ();
       format += "+variometer";
       d.fields = d.fields + time_fields ();
