@@ -793,7 +793,7 @@ main (int argc, char *argv[])
 	case SENSOR_STATUS:
 	  {
 	    if(record_header.total_size == 2)
-	      system_state = *input_buffer;
+	      system_state = input_buffer[1]; // the data word, input_buffer[0] is the record header
 	      else
 		printf ("\nRECORD IGNORED, HEAD=%08x\n", input_buffer[0]);
 	  }
