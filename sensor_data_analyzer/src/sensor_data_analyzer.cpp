@@ -304,6 +304,8 @@ main (int argc, char *argv[])
   bool success;
   unsigned records_out = 0;
   unsigned x_mag_records = 0;
+  unsigned GNSS_accuracy_records = 0;
+  unsigned D_GNSS_accuracy_records = 0;
   unsigned GNSS_sample_number = 0;
   system_state = fake_system_state;
   magnetometer_data_timed_t external_induction_timed;
@@ -820,6 +822,28 @@ main (int argc, char *argv[])
 	  }
 	  break;
 // ***********************************************************************************************************
+	case GNSS_ACC: // receiver accuracy, logged before the GNSS record of the same epoch
+	  {
+	    if( organizer == 0) // need to wait until we are initialized
+	      break;
+	    GNSS_noise_t GNSS_noise;
+	    if( data_size_words * sizeof(uint32_t) != sizeof(GNSS_noise_t))
+	      {
+		printf ("\nBAD RECORD, HEAD=%08x\n", input_buffer[0]);
+		continue;
+	      }
+	    memcpy ((uint8_t*) &GNSS_noise, (uint8_t*) data_start, sizeof(GNSS_noise_t));
+	    new_input.type = GNSS_ACC;
+	    new_input.data = &GNSS_noise;
+	    organizer->on_new_information (new_input);
+	    ++GNSS_accuracy_records;
+	  }
+	  break;
+// ***********************************************************************************************************
+	case D_GNSS_ACC: // D-GNSS baseline accuracy: information only
+	  ++D_GNSS_accuracy_records;
+	  break;
+// ***********************************************************************************************************
 	case SENSOR_STATUS:
 	  {
 	    if(record_header.total_size == 2)
@@ -844,6 +868,9 @@ main (int argc, char *argv[])
 
   printf ("\n%d records in, %d ext_mag_records,  %d records out\n", records,
 	  x_mag_records, records_out);
+  if( GNSS_accuracy_records or D_GNSS_accuracy_records)
+    printf ("%u GNSS accuracy records, %u D-GNSS accuracy records\n",
+	    GNSS_accuracy_records, D_GNSS_accuracy_records);
 #if EXPORT_PARQUET_FILE
   parquet_file.close (); // explicitly: exit() below skips destructors
 #endif
