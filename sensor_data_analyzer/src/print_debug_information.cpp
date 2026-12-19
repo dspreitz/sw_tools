@@ -20,7 +20,11 @@ const char *communicator_command[] =
     "MEASURE_CALIB_LEVEL",
     "SET_SENSOR_ROTATION",
     "FINE_TUNE_CALIB",
-    "SOME_EEPROM_VALUE_HAS_CHANGED"
+    "TIME_CONSTANT_CHANGED",
+    "TUNE_PRESSURE_GAUGES",
+    "GNSS_CONFIG_CHANGED",
+    "HORIZON_LOCK_CHANGED",
+    "SIMULATE_LANDING"	// keep in sync with communicator_command_t
   };
 const char *debug_point_text[] =
   { "UNSPECIFIED_ERROR",
@@ -43,7 +47,13 @@ print_flight_event_info (uint32_t debug_data, unsigned time)
       return;
 
     case CAN_COMMAND_RECEIVED:
-      printf ("@ %d: CAN command %s\n", time, communicator_command[debug_data >> 8]);
+      {
+	unsigned command = (debug_data >> 8) & 0xff;
+	if (command < (sizeof(communicator_command) / sizeof(char*)))
+	  printf ("@ %d: CAN command %s\n", time, communicator_command[command]);
+	else
+	  printf ("@ %d: CAN command %u\n", time, command);
+      }
       return;
 
     case GNSS_LOG:
@@ -53,7 +63,7 @@ print_flight_event_info (uint32_t debug_data, unsigned time)
     case DEBUGGER_DATA:
       {
 	unsigned debug_point = (debug_data >> 8) & 0xff;
-	if (debug_point <= (sizeof(debug_point_text) / sizeof(char*)))
+	if (debug_point < (sizeof(debug_point_text) / sizeof(char*)))
 	  {
 	    printf ("@ %d: Debug: %s value: %04x\n", time, debug_point_text[debug_point], debug_data >> 16);
 	    return;

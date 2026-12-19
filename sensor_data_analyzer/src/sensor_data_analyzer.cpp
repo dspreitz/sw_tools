@@ -379,6 +379,7 @@ main (int argc, char *argv[])
   record_header_t record_header;
   unsigned data_size_words;
   unsigned LRSX_file_format_version = 1; // start with default value
+  bool any_record_accepted = false; // for the format detection without FILE_FORMAT_VERSION record
   input_data_t new_input;
   int timestamp_TOW = 0; // fake timestamp in lack of a real one
 
@@ -418,6 +419,24 @@ main (int argc, char *argv[])
       if ((data_size_words == 0) and (record_header.record_type == FILE_FORMAT_VERSION))
 	data_size_words = flexible_log_file_t::verify_record_get_size (
 	    input_buffer, flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION);
+
+      // log files opened after a landing (firmware up to 0.8.1-147) lack the FILE_FORMAT_VERSION
+      // record: if the first records are no V1 records, try the present format
+      if ((data_size_words == 0) and (not any_record_accepted)
+	  and (LRSX_file_format_version != flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION))
+	{
+	  data_size_words = flexible_log_file_t::verify_record_get_size (
+	      input_buffer, flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION);
+	  if (data_size_words != 0)
+	    {
+	      LRSX_file_format_version = flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION;
+	      printf ("No FILE_FORMAT_VERSION record: format version %u detected\n",
+		      LRSX_file_format_version);
+	    }
+	}
+      if (data_size_words != 0)
+	any_record_accepted = true;
+
       if (data_size_words == 0) // error, format not recognized
 	{
 	  printf ("\nBAD RECORD # %d, WRONG CRC, NODE=%08x \n", records,
@@ -442,7 +461,7 @@ main (int argc, char *argv[])
 		print_flight_event_info (input_buffer[1], records);
 		break;
 	      case 2:
-		print_flight_event_info (input_buffer[1], buffer[2]);
+		print_flight_event_info (input_buffer[1], input_buffer[2]); // event, timestamp
 		break;
 	      default:
 		printf ("\nBAD RECORD # %d, NODE=%08x \n", records, input_buffer[0]);
@@ -853,6 +872,15 @@ main (int argc, char *argv[])
 	  }
 	  break;
 	}
+    }
+
+  if (organizer == 0) // no configuration record read
+    {
+      printf ("\nNo EEPROM configuration found in %s: nothing processed\n", argv[1]);
+#if EXPORT_PARQUET_FILE
+      parquet_file.close ();
+#endif
+      exit (-1);
     }
 
   organizer->cleanup_after_landing(); // latest here
