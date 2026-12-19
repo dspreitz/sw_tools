@@ -123,6 +123,13 @@ struct orientation_override_t
   float degrees[3] = { 0.0f, 0.0f, 0.0f };
 } orientation_override;
 
+//! optional static pressure error override: -s=c,lag (lag / s)
+struct static_error_override_t
+{
+  bool active = false;
+  float value[2] = { 0.0f, 0.0f };
+} static_error_override;
+
 //! remove "-r=", "-p=", "-y=" options from argv, return false on a malformed option
 static bool
 parse_orientation_options (int &argc, char *argv[])
@@ -143,6 +150,19 @@ parse_orientation_options (int &argc, char *argv[])
 	    orientation_override.active[i] = true;
 	    is_option = true;
 	  }
+      if (a[0] == '-' and a[1] == 's' and a[2] == '=')
+	{
+	  char *end;
+	  static_error_override.value[0] = strtof (a + 3, &end);
+	  if (*end != ',')
+	    return false;
+	  const char *lag = end + 1;
+	  static_error_override.value[1] = strtof (lag, &end);
+	  if (end == lag or *end != 0)
+	    return false;
+	  static_error_override.active = true;
+	  is_option = true;
+	}
       if (not is_option)
 	argv[out++] = argv[in];
     }
@@ -192,6 +212,15 @@ apply_configuration_override (void)
 	printf ("Pitot offset override: %.0f Pa (measured %.2f Pa, EEPROM had %.0f Pa)\n",
 		roundf (pitot_offset_override.mean), pitot_offset_override.mean, EEPROM_offset);
     }
+
+  if (static_error_override.active)
+    {
+      if (permanent_data_file.store_data (STATIC_PRESSURE_ERROR, 2, static_error_override.value) == 0)
+	printf ("Static pressure error override: writing failed\n");
+      else
+	printf ("Static pressure error override: c = %+.4f, lag = %.3f s\n",
+		static_error_override.value[0], static_error_override.value[1]);
+    }
 }
 
 int
@@ -206,8 +235,9 @@ main (int argc, char *argv[])
 
   if ((not parse_orientation_options (argc, argv)) or ((argc != 2) and (argc != 3)))
     {
-      printf ("usage: %s [-r=roll] [-p=pitch] [-y=yaw] infile.lrsx [configuration.lrsx]\n"
+      printf ("usage: %s [-r=roll] [-p=pitch] [-y=yaw] [-s=c,lag] infile.lrsx [configuration.lrsx]\n"
 	      "  -r -p -y: sensor orientation / degrees, overrides the EEPROM data\n"
+	      "  -s: static pressure error coefficient and lag / s, overrides the EEPROM data\n"
 	      "  the pitot offset is measured before takeoff and overrides the EEPROM data if constant\n", argv[0]);
       return -1;
     }
@@ -802,6 +832,15 @@ main (int argc, char *argv[])
     }
 
   organizer->cleanup_after_landing(); // latest here
+
+  {
+    float static_error[2];
+    if (permanent_data_file.retrieve_data (STATIC_PRESSURE_ERROR, 2, static_error))
+      printf ("Static pressure error stored: c = %+.4f, lag = %.3f s\n",
+	      (double) static_error[0], (double) static_error[1]);
+    else
+      printf ("Static pressure error: nothing stored\n");
+  }
 
   printf ("\n%d records in, %d ext_mag_records,  %d records out\n", records,
 	  x_mag_records, records_out);
