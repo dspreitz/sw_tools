@@ -88,13 +88,27 @@ compass_calibrator_3D_t compass_calibrator_3D (temporary_mag_calculation_data);
 compass_calibrator_3D_t external_compass_calibrator_3D (
     temporary_mag_calculation_data);
 
+int32_t last_imu_timestamp_ms = 0; // set per IMU record: report when a calibration was computed
+
+//! the firmware runs this in its MAG_CALC task and logs (EXT_)MAG_CALIBRATION_DONE;
+//! here: compute synchronously and report result and parameters (offset / gain per axis)
 void
 trigger_compass_calibrator_3D_calculation (bool calculate_external_magnetometer)
 {
-  if (calculate_external_magnetometer)
-    external_compass_calibrator_3D.calculate ();
-  else
-    compass_calibrator_3D.calculate ();
+  compass_calibrator_3D_t &calibrator =
+      calculate_external_magnetometer ? external_compass_calibrator_3D : compass_calibrator_3D;
+  bool success = calibrator.calculate ();
+  printf ("@ %d ms: %s magnetometer calibration %s", last_imu_timestamp_ms,
+	  calculate_external_magnetometer ? "EXTERNAL" : "internal", success ? "computed" : "FAILED");
+  const computation_float_type *c = calibrator.get_current_parameters ();
+  if (success && c)
+    for (unsigned axis = 0; axis < 3; ++axis) // c[axis][0] = offset, c[axis][1..3] = matrix row
+      printf ("  %c: off %.2f gain %.3f", "xyz"[axis], (double) c[4 * axis], (double) c[4 * axis + 1 + axis]);
+  printf ("\n");
+  if (success && c) // full transfer: body[axis] = c0 + c1 * raw_x + c2 * raw_y + c3 * raw_z
+    for (unsigned axis = 0; axis < 3; ++axis)
+      printf ("    row %c: %+.4f %+.5f %+.5f %+.5f\n", "xyz"[axis], (double) c[4 * axis],
+	      (double) c[4 * axis + 1], (double) c[4 * axis + 2], (double) c[4 * axis + 3]);
 }
 
 #ifdef _WIN32
@@ -640,6 +654,7 @@ main (int argc, char *argv[])
 	    observations.mag = imu_data.mag;
 	    observations.gyro = imu_data.gyro;
 	    timestamp_TOW = imu_data.timestamp;
+	    last_imu_timestamp_ms = imu_data.timestamp;
 
 	    new_input.type = IMU_DATA;
 	    new_input.data = &imu_data;
