@@ -30,7 +30,9 @@ const char *debug_point_text[] =
   { "UNSPECIFIED_ERROR",
     "GNSS_TIMEOUT_HALF",
     "GNSS_TIMEOUT_FULL",
-    "GNSS_DATA_ERROR"
+    "GNSS_DATA_ERROR",
+    "GNSS_RECOVERED",
+    "GNSS_STALE_EPOCH"
   };
 
 void
