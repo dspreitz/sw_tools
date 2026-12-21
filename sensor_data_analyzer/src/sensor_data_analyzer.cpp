@@ -146,7 +146,56 @@ struct static_error_override_t
   float value[2] = { 0.0f, 0.0f };
 } static_error_override;
 
-//! remove "-r=", "-p=", "-y=" options from argv, return false on a malformed option
+//! simulated GNSS outages, option -g=start,duration[,period] (seconds after the takeoff):
+//! the GNSS records are dropped, the first one of each outage is fed as a no-fix epoch,
+//! as the firmware's GNSS watchdog does when the receiver stops delivering fresh epochs
+static struct
+{
+  bool active = false;
+  double start_s = 0.0, duration_s = 0.0, period_s = 0.0;
+  unsigned reference_sample = 0; //!< takeoff sample, 0 if no takeoff found
+  bool in_outage = false;
+  unsigned outages = 0;
+} GNSS_outage_simulation;
+
+static bool
+simulated_GNSS_outage (unsigned sample_index)
+{
+  const auto &g = GNSS_outage_simulation;
+  if (not g.active or sample_index < g.reference_sample)
+    return false;
+  double t = (sample_index - g.reference_sample) * 0.01 - g.start_s;
+  if (t < 0.0)
+    return false;
+  if (g.period_s > 0.0)
+    t = fmod (t, g.period_s);
+  return t < g.duration_s;
+}
+
+//! sat_fix_type of the GNSS record just read, see feed_GNSS_epoch()
+static uint8_t sat_fix_type_logged = 0;
+
+//! decide if the GNSS record just read into "coordinates" goes to the organizer
+//! (simulated outages: dropped, the first one of each outage as a no-fix epoch)
+static bool
+feed_GNSS_epoch (unsigned sample_index)
+{
+  auto &g = GNSS_outage_simulation;
+  sat_fix_type_logged = coordinates.sat_fix_type;
+  if (not simulated_GNSS_outage (sample_index))
+    {
+      g.in_outage = false;
+      return true;
+    }
+  if (g.in_outage)
+    return false;
+  g.in_outage = true;
+  ++g.outages;
+  coordinates.sat_fix_type = SAT_FIX_NONE;
+  return true;
+}
+
+//! remove "-r=", "-p=", "-y=", "-s=", "-g=" options from argv, return false on a malformed option
 static bool
 parse_orientation_options (int &argc, char *argv[])
 {
@@ -177,6 +226,29 @@ parse_orientation_options (int &argc, char *argv[])
 	  if (end == lag or *end != 0)
 	    return false;
 	  static_error_override.active = true;
+	  is_option = true;
+	}
+      if (a[0] == '-' and a[1] == 'g' and a[2] == '=')
+	{
+	  auto &g = GNSS_outage_simulation;
+	  char *end;
+	  g.start_s = strtod (a + 3, &end);
+	  if (*end != ',')
+	    return false;
+	  const char *duration = end + 1;
+	  g.duration_s = strtod (duration, &end);
+	  if (end == duration or g.duration_s <= 0.0)
+	    return false;
+	  if (*end == ',')
+	    {
+	      const char *period = end + 1;
+	      g.period_s = strtod (period, &end);
+	      if (end == period or g.period_s <= g.duration_s)
+		return false;
+	    }
+	  if (*end != 0)
+	    return false;
+	  g.active = true;
 	  is_option = true;
 	}
       if (not is_option)
@@ -251,9 +323,10 @@ main (int argc, char *argv[])
 
   if ((not parse_orientation_options (argc, argv)) or ((argc != 2) and (argc != 3)))
     {
-      printf ("usage: %s [-r=roll] [-p=pitch] [-y=yaw] [-s=c,lag] infile.lrsx [configuration.lrsx]\n"
+      printf ("usage: %s [-r=roll] [-p=pitch] [-y=yaw] [-s=c,lag] [-g=start,duration[,period]] infile.lrsx [configuration.lrsx]\n"
 	      "  -r -p -y: sensor orientation / degrees, overrides the EEPROM data\n"
 	      "  -s: static pressure error coefficient and lag / s, overrides the EEPROM data\n"
+	      "  -g: simulated GNSS outage(s) / s after the takeoff, repeated every period if given\n"
 	      "  the pitot offset is measured before takeoff and overrides the EEPROM data if constant\n", argv[0]);
       return -1;
     }
@@ -270,6 +343,7 @@ main (int argc, char *argv[])
 	  const unsigned SAMPLES_BEFORE_TAKEOFF = OUTPUT_START_BEFORE_TAKEOFF_S * 100; // 100 Hz
 	  output_start_sample = takeoff_sample > SAMPLES_BEFORE_TAKEOFF ? takeoff_sample - SAMPLES_BEFORE_TAKEOFF : 0;
 #endif
+	  GNSS_outage_simulation.reference_sample = takeoff_sample;
 	  printf ("Takeoff at sample %u (%.1f min), output starts at sample %u (%.1f min)\n",
 		  takeoff_sample, takeoff_sample / 6000.0, output_start_sample, output_start_sample / 6000.0);
 
@@ -282,6 +356,15 @@ main (int argc, char *argv[])
 	}
       else
 	printf ("No takeoff found, all samples are written, EEPROM pitot offset kept\n");
+    }
+
+  if (GNSS_outage_simulation.active)
+    {
+      const auto &g = GNSS_outage_simulation;
+      printf ("Simulated GNSS outage: %.1f s from %.1f s after sample %u", g.duration_s, g.start_s, g.reference_sample);
+      if (g.period_s > 0.0)
+	printf (", repeated every %.1f s", g.period_s);
+      printf ("\n");
     }
 
   bool start_with_given_configuration = false;
@@ -582,10 +665,13 @@ main (int argc, char *argv[])
 	    printf ("\nFirmware: %s\n", (char*) (input_buffer + 1));
 	    printf ("Larus ID:\n%08x%08x%08x%08x\n", input_buffer[9],
 		    input_buffer[10], input_buffer[11], input_buffer[12]);
-	    printf ("Flash SHA256:\n%08x%08x%08x%08x\n%08x%08x%08x%08x\n\n",
-		    input_buffer[13], input_buffer[14], input_buffer[15],
-		    input_buffer[16], input_buffer[17], input_buffer[18],
-		    input_buffer[19], input_buffer[20]);
+	    // the digest is a byte array: print it byte by byte as the firmware's *.EEPROM file does
+	    // (as uint32_t words it came out byte-swapped per word on little-endian machines)
+	    const uint8_t *sha = (const uint8_t*) (input_buffer + 13);
+	    printf ("Flash SHA256:\n");
+	    for (unsigned i = 0; i < 32; ++i)
+	      printf ((i % 16) == 15 ? "%02x\n" : "%02x", sha[i]);
+	    printf ("\n");
 	  }
 	  break;
 // ***********************************************************************************************************
@@ -792,9 +878,13 @@ main (int argc, char *argv[])
 	    memcpy ((uint8_t*) &(coordinates), (uint8_t*) (input_buffer + 1),
 		    data_size_words * sizeof(uint32_t));
 
-	    new_input.type = D_GNSS_DATA;
-	    new_input.data = &coordinates;
-	    organizer->on_new_information (new_input);
+	    if (feed_GNSS_epoch (sample_index))
+	      {
+		new_input.type = D_GNSS_DATA;
+		new_input.data = &coordinates;
+		organizer->on_new_information (new_input);
+		coordinates.sat_fix_type = sat_fix_type_logged; // restored after a simulated no-fix epoch
+	      }
 #if EXPORT_PARQUET_FILE
 	    utc_time_of_week.on_GNSS (coordinates);
 #endif
@@ -838,9 +928,13 @@ main (int argc, char *argv[])
 	    memcpy ((uint8_t*) &(coordinates), (uint8_t*) (input_buffer + 1),
 		    data_size_words * sizeof(uint32_t));
 
-	    new_input.type = D_GNSS_DATA; // always report as d-GNSS !
-	    new_input.data = &coordinates;
-	    organizer->on_new_information (new_input);
+	    if (feed_GNSS_epoch (sample_index))
+	      {
+		new_input.type = D_GNSS_DATA; // always report as d-GNSS !
+		new_input.data = &coordinates;
+		organizer->on_new_information (new_input);
+		coordinates.sat_fix_type = sat_fix_type_logged; // restored after a simulated no-fix epoch
+	      }
 #if EXPORT_PARQUET_FILE
 	    utc_time_of_week.on_GNSS (coordinates);
 #endif
@@ -882,6 +976,8 @@ main (int argc, char *argv[])
 		printf ("\nBAD RECORD, HEAD=%08x\n", input_buffer[0]);
 		continue;
 	      }
+	    if (simulated_GNSS_outage (sample_index))
+	      break;
 	    memcpy ((uint8_t*) &GNSS_noise, (uint8_t*) data_start, sizeof(GNSS_noise_t));
 	    new_input.type = GNSS_ACC;
 	    new_input.data = &GNSS_noise;
@@ -924,6 +1020,10 @@ main (int argc, char *argv[])
     else
       printf ("Static pressure error: nothing stored\n");
   }
+
+  if (GNSS_outage_simulation.active)
+    printf ("Simulated GNSS outages: %u, handled by the navigator's GNSS-free fallback: %u\n",
+	    GNSS_outage_simulation.outages, organizer->get_navigator ().get_GNSS_outages ());
 
   printf ("\n%d records in, %d ext_mag_records,  %d records out\n", records,
 	  x_mag_records, records_out);
