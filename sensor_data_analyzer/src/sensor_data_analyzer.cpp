@@ -786,9 +786,12 @@ main (int argc, char *argv[])
 	    if( organizer == 0) // need to wait until we are initialized
 	      break;
 
-	    assert(
-		(record_header.total_size - 1) * sizeof(uint32_t)
-		    == sizeof(D_GNSS_coordinates_t));
+	    if (data_size_words * sizeof(uint32_t) != sizeof(D_GNSS_coordinates_t))
+	      {
+		printf ("\nBAD RECORD, HEAD=%08x\n", input_buffer[0]);
+		continue;
+	      }
+
 	    memcpy ((uint8_t*) &(coordinates), (uint8_t*) (input_buffer + 1),
 		    data_size_words * sizeof(uint32_t));
 
@@ -831,9 +834,11 @@ main (int argc, char *argv[])
 	    if( organizer == 0) // need to wait until we are initialized
 	      break;
 
-	    assert(
-		(record_header.total_size - 1) * sizeof(uint32_t)
-		    == sizeof(GNSS_coordinates_t));
+	    if (data_size_words * sizeof(uint32_t) != sizeof(GNSS_coordinates_t))
+	      {
+		printf ("\nBAD RECORD, HEAD=%08x\n", input_buffer[0]);
+		continue;
+	      }
 
 	    memcpy ((uint8_t*) &(coordinates), (uint8_t*) (input_buffer + 1),
 		    data_size_words * sizeof(uint32_t));
