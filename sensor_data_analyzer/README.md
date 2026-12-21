@@ -41,14 +41,15 @@ This creates the executable `sensor_data_analyzer` in `Release_Linux`.
 
 ### How to use it
 
-    larus_emulator infile.lrsx [configuration.lrsx] [ext_wind_file]
+    sensor_data_analyzer [-r=roll] [-p=pitch] [-y=yaw] infile.lrsx [configuration.lrsx]
 
 * `infile.lrsx`: recorded flight data (IMU, pitot and static pressure, (D-)GNSS, external magnetometer).
   The sensor and airframe configuration (e.g. the rotation angles from the sensor coordinate system
   into the airframe's coordinates) is taken from the log file.
 * `configuration.lrsx` (optional): use this configuration instead of the one recorded in the log file.
-* `ext_wind_file` (optional): external wind (north, east) as binary float32 pairs, one per sample,
-  added as columns to the output.
+* `-r= -p= -y=` (optional): sensor orientation in degrees, overrides the configuration.
+* The pitot offset is measured while standing still before the takeoff; if it is constant,
+  it overrides the configuration.
 
 Output, written next to the input file:
 * `infile.lrsx.parquet`: the processing results. Writing starts 2 minutes before the detected takeoff,

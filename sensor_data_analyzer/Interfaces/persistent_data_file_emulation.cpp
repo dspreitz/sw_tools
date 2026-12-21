@@ -1,5 +1,6 @@
 #include <iostream>
 #include <fstream>
+#include <string>
 #include <chrono>
 #include <thread>
 #include "stdio.h"
@@ -145,13 +146,11 @@ bool read_meta_data_file (char *file_path)
 void write_permanent_data_file( char * path)
 {
   assert( permanent_data_file.is_consistent() );
-  char file_path[100];
-  strcpy( file_path, path);
-  char * slash = strrchr( file_path, '/');
-  if( slash == 0)
-    return;
-  slash[1]=0;
-  strcat( file_path, "configuration.lrsx");
+  // next to the given file, in the current directory if the path has no directory
+  std::string file_path( path);
+  const size_t slash = file_path.rfind( '/');
+  file_path = ( slash == std::string::npos) ? std::string( "configuration.lrsx")
+					     : file_path.substr( 0, slash + 1) + "configuration.lrsx";
   ofstream perm_data_file_stream ( file_path, ios::out | ios::binary | ios::ate);
   if (!perm_data_file_stream.is_open ())
     {

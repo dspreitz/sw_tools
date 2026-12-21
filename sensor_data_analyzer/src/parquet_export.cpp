@@ -25,12 +25,21 @@ namespace
 {
 
 const larus::FieldList&
-external_wind_fields ()
+variometer_fields ()
 {
   static const larus::FieldList v =
     {
-      { "external_wind_north", larus::DType::f4, "injected external wind north" },
-      { "external_wind_east", larus::DType::f4, "injected external wind east" },
+      { "dev_speed_comp_4", larus::DType::f4, "speed compensation type 4: projected along the heading" },
+      { "vario_uncompensated_ins", larus::DType::f4, "uncompensated variometer from the ins_vel vertical velocity" },
+      { "dev_vario_wind_down", larus::DType::f4, "speed compensator wind (circle average when circling) down" },
+      { "netto_vario_kinematic", larus::DType::f4, "experimental netto vario: vertical air velocity (TAS, attitude, learned alpha) - vertical ground velocity" },
+      { "netto_reference", larus::DType::f4, "TE vario (uncompensated + speed compensation) - polar sink" },
+      { "dev_alpha_eff", larus::DType::f4, "learned angle of attack + mounting angle, rad" },
+      { "vario_pressure_unfiltered", larus::DType::f4, "pressure vario before the Vario_P_TC filter" },
+      { "vario_pressure_pure", larus::DType::f4, "old-fashioned pure pressure vario d/dt( h_pressure + TAS^2/2g), pt2 filter t63 = 2 s" },
+      { "vario_pressure_pure_unfiltered", larus::DType::f4, "old-fashioned pure pressure vario before the filter" },
+      { "dev_udu_acc_correction", larus::DType::f4, "GNSS vario (KalmanVario_UDU) correction of the vertical acceleration (bias, attitude error), m/s^2 down" },
+      { "gnss_ins_altitude_msl", larus::DType::f4, "GNSS + INS fused altitude MSL from the GNSS vario (KalmanVario_UDU: GNSS MSL altitude, vertical INS acceleration), m, up positive, 0 before the first fix" },
     };
   return v;
 }
@@ -148,7 +157,7 @@ parquet_export_t::~parquet_export_t ()
 }
 
 bool
-parquet_export_t::open (const char *path, bool with_external_wind)
+parquet_export_t::open (const char *path)
 {
   close ();
   implementation &d = *impl;
@@ -156,13 +165,10 @@ parquet_export_t::open (const char *path, bool with_external_wind)
   d.rows_written = 0;
   try
     {
-      std::string format = ".f124";
-      d.fields = larus::DataF124 ();
-      if (with_external_wind)
-	{
-	  d.fields = d.fields + external_wind_fields ();
-	  format += "+external_wind";
-	}
+      std::string format = "analyzer";
+      d.fields = larus::DataAnalyzer ();
+      d.fields = d.fields + variometer_fields ();
+      format += "+variometer";
       d.fields = d.fields + time_fields ();
       format += "+time_ms";
 
