@@ -36,8 +36,9 @@
 
 #define INS_VEL_2ND_AHRS	1 // second AHRS = INSLIB ins_vel Kalman filter
 #define INS_VEL_MAIN_AHRS	1 // ... and swapped with the first one
+// AHRS_type runs GNSS-free (update_blind) as the GNSS outage fallback, as in the firmware (navigator.h)
 #ifndef BLIND_2ND_AHRS
-#define BLIND_2ND_AHRS		1 // AHRS_type runs GNSS-free (update_blind) and feeds the pressure vario
+#define BLIND_2ND_AHRS		0 // 1: the pressure vario is always fed by the GNSS-free AHRS (analysis)
 #endif
 
 #define EXPORT_PARQUET_FILE	1 // write <infile>.parquet, needs -larrow -lparquet
