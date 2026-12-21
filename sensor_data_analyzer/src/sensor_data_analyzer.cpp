@@ -88,7 +88,9 @@ compass_calibrator_3D_t compass_calibrator_3D (temporary_mag_calculation_data);
 compass_calibrator_3D_t external_compass_calibrator_3D (
     temporary_mag_calculation_data);
 
-int32_t last_imu_timestamp_ms = 0; // set per IMU record: report when a calibration was computed
+// time of the previous output sample, as in the parquet time_ms column (UTC time of week, -1
+// before the first GNSS time): report when a calibration was computed. Old logs have no IMU timestamps.
+int32_t last_report_time_ms = -1;
 
 //! the firmware runs this in its MAG_CALC task and logs (EXT_)MAG_CALIBRATION_DONE;
 //! here: compute synchronously and report result and parameters (offset / gain per axis)
@@ -98,7 +100,7 @@ trigger_compass_calibrator_3D_calculation (bool calculate_external_magnetometer)
   compass_calibrator_3D_t &calibrator =
       calculate_external_magnetometer ? external_compass_calibrator_3D : compass_calibrator_3D;
   bool success = calibrator.calculate ();
-  printf ("@ %d ms: %s magnetometer calibration %s", last_imu_timestamp_ms,
+  printf ("@ %d ms: %s magnetometer calibration %s", last_report_time_ms,
 	  calculate_external_magnetometer ? "EXTERNAL" : "internal", success ? "computed" : "FAILED");
   const computation_float_type *c = calibrator.get_current_parameters ();
   if (success && c)
@@ -394,6 +396,7 @@ main (int argc, char *argv[])
   unsigned data_size_words;
   unsigned LRSX_file_format_version = 1; // start with default value
   bool any_record_accepted = false; // for the format detection without FILE_FORMAT_VERSION record
+  bool in_zero_size_run = false; // report a run of zero-size headers once
   input_data_t new_input;
   int timestamp_TOW = 0; // fake timestamp in lack of a real one
 
@@ -415,6 +418,18 @@ main (int argc, char *argv[])
 	break; // EOF ?
 
       record_header = *(record_header_t*) input_buffer;
+
+      // A zero size cannot be skipped by its own length: (0 - 1) words below would read the rest
+      // of the file into input_buffer (heap overflow, e.g. zero padding after a new session's
+      // header records). Step over these 4 bytes and resynchronize, reported once per zero run.
+      if (record_header.total_size == 0)
+	{
+	  if (not in_zero_size_run)
+	    printf ("\nZERO-SIZE RECORD HEADER after record # %d: skipping to the next record\n", records);
+	  in_zero_size_run = true;
+	  continue;
+	}
+      in_zero_size_run = false;
 
       data_start = input_buffer + 1;
 
@@ -621,6 +636,7 @@ main (int argc, char *argv[])
 #if EXPORT_PARQUET_FILE
 	    const int32_t time_ms = utc_time_of_week.on_sample (basic_sample_clock_ms); // keep the clock running
 	    basic_sample_clock_ms += 10;
+	    last_report_time_ms = time_ms;
 #endif
 	    if (not write_output)
 	      break;
@@ -654,7 +670,6 @@ main (int argc, char *argv[])
 	    observations.mag = imu_data.mag;
 	    observations.gyro = imu_data.gyro;
 	    timestamp_TOW = imu_data.timestamp;
-	    last_imu_timestamp_ms = imu_data.timestamp;
 
 	    new_input.type = IMU_DATA;
 	    new_input.data = &imu_data;
@@ -664,6 +679,7 @@ main (int argc, char *argv[])
 
 #if EXPORT_PARQUET_FILE
 	    const int32_t time_ms = utc_time_of_week.on_sample (imu_data.timestamp); // keep the clock running
+	    last_report_time_ms = time_ms;
 #endif
 	    if (not write_output)
 	      break;
