@@ -53,8 +53,11 @@ data_measurement_coordinates = [
     ('relpos_north', 'f4', 'relative position of 2nd GNSS antenna north'),
     ('relpos_east', 'f4', 'relative position of 2nd GNSS antenna east'),
     ('relpos_down', 'f4', 'relative position of 2nd GNSS antenna down'),
-    ('rel_heading', 'f4', 'relative heading between GNSS antennas'),
-    ('dummy_for_data_alignment', 'u4', 'data alignment dummy')]
+    ('rel_heading', 'f4', 'relative heading between GNSS antennas')]
+
+# Unnamed padding: skipped when reading, does not appear as a column.
+# The C struct D_GNSS_coordinates_t is padded from 68 to 72 bytes (8-byte alignment of its doubles).
+padding_4_bytes = (None, 'V4', 'struct padding')
 
 data_system_state = [('system_state', 'u4', 'System status bits')]
 
@@ -271,7 +274,7 @@ data_f120 = data_f37 + processed_data_common +[
     ("dev_gyro_correction_power" ,"f4", "development debug")]
 
 data_f124 = data_measurement_base + data_measurement_external_induction + \
-    data_measurement_coordinates + data_system_state + \
+    data_measurement_coordinates + [padding_4_bytes] + data_system_state + \
     data_system_state_vector
 
 raw_data_formats = {'.f37':data_f37, '.lrsx':None}
@@ -305,13 +308,7 @@ def calculate_data_size(data_structure):
         else:
             type_cnt[variable_type] = 1
 
-    size = type_cnt['f8'] * 8 + \
-           type_cnt['f4'] * 4 + \
-           type_cnt['u1'] * 1 + \
-           type_cnt['u2'] * 2 + \
-           type_cnt['u4'] * 4 + \
-           type_cnt['i4'] * 4 + \
-           type_cnt['i2'] * 2
+    size = sum(np.dtype(element[1]).itemsize for element in data_structure)
     print(f"Types: {type_cnt}")
     print(f"Size in Bytes: {size}  Size in 32-bit units: {size / 4}")
 
@@ -391,11 +388,17 @@ class Larus2Df:
                 raise Exception("Raw data format {} not implemented yet.".format(self.dataformat))
 
         # Convert larus dataformat into a pandas dataframe
-        numpy_dataformat = []
+        # Entries without a name are padding: they advance the offset but are not read
+        names, formats, offsets = [], [], []
+        offset = 0
         for entry in self.dataformat:
-            numpy_dataformat.append((entry[0], entry[1]))
+            if entry[0] is not None:
+                names.append(entry[0])
+                formats.append(entry[1])
+                offsets.append(offset)
+            offset += np.dtype(entry[1]).itemsize
 
-        dt = np.dtype(numpy_dataformat)
+        dt = np.dtype({'names': names, 'formats': formats, 'offsets': offsets, 'itemsize': offset})
         data = np.fromfile(file, dtype=dt, sep="")
         self.df = pd.DataFrame(data)
 
