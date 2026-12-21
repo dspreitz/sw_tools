@@ -1,4 +1,20 @@
-# Sensor Data Analyzer
+# convert_f37_to_lrsx
+Converts a legacy Larus flight log `foo.f37` into `foo.lrsx` in the current flexible file format
+(format version 2, as written by the present firmware), to be processed by the sensor_data_analyzer:
+
+    convert_f37_to_lrsx path/foo.f37
+
+Records written: FILE_FORMAT_VERSION, LARUS_DESCRIPTION (firmware version, hardware ID and flash SHA256
+from `foo.EEPROM`), EEPROM_FILE, SENSOR_STATUS, then IMU_DATA, PRESSURE_DATA, SUPPLEMENTARY_DATA every 10 ms
+and GNSS_ACC + GNSS_DATA / D_GNSS_DATA per GNSS epoch. The f37 data carry no time stamps: IMU and pressure
+records get a 10 ms clock, GNSS_ACC is zero (= not reported).
+
+Configuration, first found wins (all in the folder of the f37 file, nothing is written there):
+1. `configuration_data_file.dat` (binary EEPROM image)
+2. `config.EEPROM` (manual override for all logs of the folder)
+3. `foo.EEPROM`, written by the firmware together with the log
+
+# Sensor Data Analyzer (original description)
 Software-In-The-Loop Simulator for the Larus Glider Flight Sensor
 
 * Eclipse CDT project for a headless program to **replay or process flight sensor data**
