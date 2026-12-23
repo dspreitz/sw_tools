@@ -38,7 +38,9 @@
 #include "flexible_log_file_implementation.h"
 #include "compass_calibrator_3D.h"
 #include "mutex_implementation.h"
+#include "NAV_tuning_parameters.h"
 #include <fenv.h>
+#include <math.h>
 
 // The converted file looks like one written by the current firmware (FLEXIBLE_LOG_FILE_FORMAT_VERSION 2):
 // FILE_FORMAT_VERSION, LARUS_DESCRIPTION (from the *.EEPROM text), EEPROM_FILE, SENSOR_STATUS,
@@ -90,6 +92,68 @@ static void f50_to_f37( const observations_f50_t &in, legacy_observations_type &
   out.m.static_sensor_temperature = in.m.static_sensor_temperature;
   out.m.supply_voltage = in.m.supply_voltage;
   out.c = in.c;
+}
+
+//! sample i of the raw *.f37 / *.f50 data in the *.f37 layout
+static void get_sample( const char *in_data, unsigned i, bool f50_format, legacy_observations_type &sample)
+{
+  if( f50_format)
+    {
+      observations_f50_t f50_sample;
+      memcpy( (void *)&f50_sample, in_data + (size_t)i * sizeof( observations_f50_t), sizeof( f50_sample));
+      f50_to_f37( f50_sample, sample);
+    }
+  else
+    memcpy( (void *)&sample, in_data + (size_t)i * sizeof( legacy_observations_type), sizeof( sample));
+}
+
+#define SAMPLES_PER_SECOND		100	//!< the *.f37 / *.f50 samples are 10 ms apart
+#define TRIM_MARGIN_S			180	//!< data kept before the takeoff and after the landing / s
+#define AIRBORNE_CONFIRMATION_S		10	//!< the ground speed must stay above AIRBORNE_TRIGGER_SPEED this long
+
+//! find the flight(s) in the log: the start of the first and the end of the last period in which
+//! the GNSS ground speed stays above AIRBORNE_TRIGGER_SPEED with a sat fix for AIRBORNE_CONFIRMATION_S
+//! (the same criterion as the sensor_data_analyzer's takeoff finder)
+//! @return false if no flight has been found
+static bool find_flight( const char *in_data, unsigned records, bool f50_format, unsigned &takeoff, unsigned &landing)
+{
+  bool found = false;
+  bool fast = false;
+  unsigned fast_since = 0, last_fast = 0;
+  int32_t nano = 0;
+  legacy_observations_type sample;
+  for( unsigned i = 0; i < records; ++i)
+    {
+      get_sample( in_data, i, f50_format, sample);
+      const legacy_coordinates_t &l = sample.c;
+      if( l.nano == nano) // no new GNSS epoch
+	continue;
+      nano = l.nano;
+
+      // some logs contain garbage GNSS data: test before computing (floating point exceptions are enabled)
+      const float v_north = l.speed[NORTH], v_east = l.speed[EAST];
+      bool valid = ( l.sat_fix_type & SAT_FIX) && isfinite( v_north) && isfinite( v_east)
+	  && fabsf( v_north) < 1000.0f && fabsf( v_east) < 1000.0f;
+      if( not valid || ( v_north * v_north + v_east * v_east < AIRBORNE_TRIGGER_SPEED * AIRBORNE_TRIGGER_SPEED))
+	{
+	  fast = false;
+	  continue;
+	}
+      if( not fast)
+	{
+	  fast = true;
+	  fast_since = i;
+	}
+      last_fast = i;
+      if( last_fast - fast_since >= AIRBORNE_CONFIRMATION_S * SAMPLES_PER_SECOND)
+	{
+	  if( not found)
+	    takeoff = fast_since;
+	  landing = last_fast;
+	  found = true;
+	}
+    }
+  return found;
 }
 
 #define FLEX_BUF_SIZE 2048
@@ -234,10 +298,19 @@ int main (int argc, char *argv[])
   feenableexcept ( FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
 #endif
 
+  bool keep_all = false;
+  if( argc == 3 && strcmp( argv[1], "-a") == 0)
+    {
+      keep_all = true;
+      argv[1] = argv[2];
+      argc = 2;
+    }
   if ((argc != 2))
     {
-      printf ("usage: %s infile.f37 | infile.f50\n"
-	      "writes infile.lrsx, reads infile.EEPROM or infile.f50.EEPROM (configuration, firmware and hardware ID)\n", argv[0]);
+      printf ("usage: %s [-a] infile.f37 | infile.f50\n"
+	      "writes infile.lrsx, reads infile.EEPROM or infile.f50.EEPROM (configuration, firmware and hardware ID)\n"
+	      "data earlier than %u s before the takeoff and later than %u s after the landing are dropped,\n"
+	      "-a: keep all data\n", argv[0], TRIM_MARGIN_S, TRIM_MARGIN_S);
       return -1;
     }
 
@@ -322,6 +395,23 @@ int main (int argc, char *argv[])
   if( f50_format)
     printf ("*.f50: low-cost IMU, second pressure sensor and ambient air data are not converted\n");
 
+  unsigned first_sample = 0, end_sample = records;
+  unsigned takeoff, landing;
+  if( keep_all)
+    printf ("all data kept\n");
+  else if( find_flight( in_data, records, f50_format, takeoff, landing))
+    {
+      const unsigned margin = TRIM_MARGIN_S * SAMPLES_PER_SECOND;
+      first_sample = takeoff > margin ? takeoff - margin : 0;
+      end_sample = records - landing > margin ? landing + margin : records;
+      printf ("takeoff at %.1f s, landing at %.1f s: keeping %.1f s .. %.1f s of %.1f s\n",
+	      (double)takeoff / SAMPLES_PER_SECOND, (double)landing / SAMPLES_PER_SECOND,
+	      (double)first_sample / SAMPLES_PER_SECOND, (double)end_sample / SAMPLES_PER_SECOND,
+	      (double)records / SAMPLES_PER_SECOND);
+    }
+  else
+    printf ("no flight found: all data kept\n");
+
   // fake system state in lack of hardware information
   system_state = GNSS_AVAILABLE | MTI_SENSOR_AVAILABE | MS5611_STATIC_AVAILABLE | PITOT_SENSOR_AVAILABLE;
   bool system_state_written = false;
@@ -331,16 +421,14 @@ int main (int argc, char *argv[])
   unsigned GNSS_records = 0, D_GNSS_records = 0;
 
   legacy_observations_type sample;
-  for (unsigned i = 0; i < records; ++i)
+  if( first_sample > 0) // the GNSS epoch current at the cut is not new: start with the next one
     {
-      if( f50_format)
-	{
-	  observations_f50_t f50_sample;
-	  memcpy( (void *)&f50_sample, in_data + (size_t)i * record_size, sizeof( f50_sample));
-	  f50_to_f37( f50_sample, sample);
-	}
-      else
-	memcpy( (void *)&sample, in_data + (size_t)i * record_size, sizeof( sample));
+      get_sample( in_data, first_sample - 1, f50_format, sample);
+      nano = sample.c.nano;
+    }
+  for (unsigned i = first_sample; i < end_sample; ++i)
+    {
+      get_sample( in_data, i, f50_format, sample);
       const measurement_data_t &m = sample.m;
       const legacy_coordinates_t &l = sample.c;
       local_clock_ms += 10;
@@ -415,6 +503,6 @@ int main (int argc, char *argv[])
 
   delete[] in_data;
   flex_file.close ();
-  printf ("%d samples, %d GNSS + %d D-GNSS epochs -> %s\n", records, GNSS_records, D_GNSS_records, path);
+  printf ("%u samples, %u GNSS + %u D-GNSS epochs -> %s\n", end_sample - first_sample, GNSS_records, D_GNSS_records, path);
   return 0;
 }
