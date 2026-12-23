@@ -24,6 +24,22 @@ Configuration, first found wins (all in the folder of the f37 file, nothing is w
 3. `foo.EEPROM`, written by the firmware together with the log
 4. `foo.f50.EEPROM` (name used by the 2022 firmware)
 
+## *.lrsx logs (format version 1 or 2)
+
+    convert_f37_to_lrsx path/foo.lrsx
+
+writes `foo_v2.lrsx` in the present format (version 2), trimmed to the flight as above. Records are verified
+and the format is detected as in the sensor_data_analyzer; records with a wrong CRC and zero-size headers are
+dropped. Version 1 records are rewritten as the present firmware writes them:
+- BASIC_SENSOR_DATA -> IMU_DATA, PRESSURE_DATA, SUPPLEMENTARY_DATA with a 10 ms clock
+- MAGNETOMETER_DATA without and FLIGHT_EVENT without time stamp get the time of the last IMU sample
+- GNSS_DATA / D_GNSS_DATA get a zero GNSS_ACC record (= not reported) if the log has none
+
+Configuration and state records (LARUS_DESCRIPTION, EEPROM_FILE(_RECORD), SENSOR_STATUS, MEMORY_STATUS) are
+kept also before the cut, all other records are copied unchanged. Logs without LARUS_DESCRIPTION or EEPROM
+configuration (older firmware) get them from `foo.EEPROM` / `config.EEPROM` as for f37 logs.
+A version 2 file that already is in the present format is reproduced byte by byte (with `-a`).
+
 ## *.f50 logs (firmware 0.0.1, 2022)
 
     convert_f37_to_lrsx path/foo.f50
