@@ -9,6 +9,15 @@ from `foo.EEPROM`), EEPROM_FILE, SENSOR_STATUS, then IMU_DATA, PRESSURE_DATA, SU
 and GNSS_ACC + GNSS_DATA / D_GNSS_DATA per GNSS epoch. The f37 data carry no time stamps: IMU and pressure
 records get a 10 ms clock, GNSS_ACC is zero (= not reported).
 
+Only the flight is converted: data earlier than 3 minutes before the takeoff and later than 3 minutes after
+the landing are dropped. Takeoff and landing are the start of the first and the end of the last period in
+which the GNSS ground speed stays above 15 m/s with a sat fix for 10 s (the analyzer's takeoff criterion).
+Several flights in one log are kept together with the ground time in between. If no flight is found, or with
+
+    convert_f37_to_lrsx -a path/foo.f37
+
+all data are kept.
+
 Configuration, first found wins (all in the folder of the f37 file, nothing is written there):
 1. `configuration_data_file.dat` (binary EEPROM image)
 2. `config.EEPROM` (manual override for all logs of the folder)
