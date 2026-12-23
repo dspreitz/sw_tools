@@ -130,8 +130,11 @@ static bool find_flight( const char *in_data, unsigned records, bool f50_format,
 	continue;
       nano = l.nano;
 
-      float ground_speed = sqrtf( l.speed[NORTH] * l.speed[NORTH] + l.speed[EAST] * l.speed[EAST]);
-      if( ( ( l.sat_fix_type & SAT_FIX) == 0) || ( ground_speed < AIRBORNE_TRIGGER_SPEED))
+      // some logs contain garbage GNSS data: test before computing (floating point exceptions are enabled)
+      const float v_north = l.speed[NORTH], v_east = l.speed[EAST];
+      bool valid = ( l.sat_fix_type & SAT_FIX) && isfinite( v_north) && isfinite( v_east)
+	  && fabsf( v_north) < 1000.0f && fabsf( v_east) < 1000.0f;
+      if( not valid || ( v_north * v_north + v_east * v_east < AIRBORNE_TRIGGER_SPEED * AIRBORNE_TRIGGER_SPEED))
 	{
 	  fast = false;
 	  continue;
