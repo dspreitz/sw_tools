@@ -41,6 +41,7 @@
 #include "NAV_tuning_parameters.h"
 #include <fenv.h>
 #include <math.h>
+#include <vector>
 
 // The converted file looks like one written by the current firmware (FLEXIBLE_LOG_FILE_FORMAT_VERSION 2):
 // FILE_FORMAT_VERSION, LARUS_DESCRIPTION (from the *.EEPROM text), EEPROM_FILE, SENSOR_STATUS,
@@ -107,19 +108,85 @@ static void get_sample( const char *in_data, unsigned i, bool f50_format, legacy
     memcpy( (void *)&sample, in_data + (size_t)i * sizeof( legacy_observations_type), sizeof( sample));
 }
 
-#define SAMPLES_PER_SECOND		100	//!< the *.f37 / *.f50 samples are 10 ms apart
+#define SAMPLES_PER_SECOND		100	//!< the IMU samples are 10 ms apart
 #define TRIM_MARGIN_S			180	//!< data kept before the takeoff and after the landing / s
 #define AIRBORNE_CONFIRMATION_S		10	//!< the ground speed must stay above AIRBORNE_TRIGGER_SPEED this long
 
 //! find the flight(s) in the log: the start of the first and the end of the last period in which
 //! the GNSS ground speed stays above AIRBORNE_TRIGGER_SPEED with a sat fix for AIRBORNE_CONFIRMATION_S
 //! (the same criterion as the sensor_data_analyzer's takeoff finder)
-//! @return false if no flight has been found
-static bool find_flight( const char *in_data, unsigned records, bool f50_format, unsigned &takeoff, unsigned &landing)
+class flight_finder_t
 {
+public:
+  //! feed one GNSS epoch
+  //! @param sample index of the current IMU sample
+  //! @param date_time year (2 digits), month, day, hour, minute, second
+  void on_GNSS( unsigned sample, uint8_t sat_fix_type, float v_north, float v_east, const uint8_t *date_time)
+  {
+    // some logs contain garbage GNSS data: test before computing (floating point exceptions are enabled)
+    bool valid = ( sat_fix_type & SAT_FIX) && isfinite( v_north) && isfinite( v_east)
+	&& fabsf( v_north) < 1000.0f && fabsf( v_east) < 1000.0f;
+    if( not valid || ( v_north * v_north + v_east * v_east < AIRBORNE_TRIGGER_SPEED * AIRBORNE_TRIGGER_SPEED))
+      {
+	fast = false;
+	return;
+      }
+    if( not fast)
+      {
+	fast = true;
+	fast_since = sample;
+	memcpy( fast_since_time, date_time, sizeof( fast_since_time));
+      }
+    if( sample - fast_since >= AIRBORNE_CONFIRMATION_S * SAMPLES_PER_SECOND)
+      {
+	if( not found)
+	  {
+	    takeoff = fast_since;
+	    memcpy( takeoff_time, fast_since_time, sizeof( takeoff_time));
+	  }
+	landing = sample;
+	found = true;
+      }
+  }
+
+  //! samples to keep: [first, end)
+  void get_window( unsigned samples, bool keep_all, unsigned &first, unsigned &end) const
+  {
+    first = 0;
+    end = samples;
+    if( keep_all)
+      {
+	printf ("all data kept\n");
+	return;
+      }
+    if( not found)
+      {
+	printf ("no flight found: all data kept\n");
+	return;
+      }
+    const unsigned margin = TRIM_MARGIN_S * SAMPLES_PER_SECOND;
+    first = takeoff > margin ? takeoff - margin : 0;
+    end = samples - landing > margin ? landing + margin : samples;
+    printf ("takeoff at %.1f s, landing at %.1f s: keeping %.1f s .. %.1f s of %.1f s\n",
+	    (double)takeoff / SAMPLES_PER_SECOND, (double)landing / SAMPLES_PER_SECOND,
+	    (double)first / SAMPLES_PER_SECOND, (double)end / SAMPLES_PER_SECOND,
+	    (double)samples / SAMPLES_PER_SECOND);
+    printf ("takeoff UTC 20%02u-%02u-%02u %02u:%02u:%02u, flight time %.1f min\n",
+	    takeoff_time[0], takeoff_time[1], takeoff_time[2], takeoff_time[3], takeoff_time[4], takeoff_time[5],
+	    (double)( landing - takeoff) / SAMPLES_PER_SECOND / 60.0);
+  }
+
+private:
   bool found = false;
   bool fast = false;
-  unsigned fast_since = 0, last_fast = 0;
+  unsigned takeoff = 0, landing = 0, fast_since = 0;
+  uint8_t takeoff_time[6] = { 0};
+  uint8_t fast_since_time[6] = { 0};
+};
+
+//! find the flight in *.f37 / *.f50 data
+static void find_flight( const char *in_data, unsigned records, bool f50_format, flight_finder_t &finder)
+{
   int32_t nano = 0;
   legacy_observations_type sample;
   for( unsigned i = 0; i < records; ++i)
@@ -129,31 +196,8 @@ static bool find_flight( const char *in_data, unsigned records, bool f50_format,
       if( l.nano == nano) // no new GNSS epoch
 	continue;
       nano = l.nano;
-
-      // some logs contain garbage GNSS data: test before computing (floating point exceptions are enabled)
-      const float v_north = l.speed[NORTH], v_east = l.speed[EAST];
-      bool valid = ( l.sat_fix_type & SAT_FIX) && isfinite( v_north) && isfinite( v_east)
-	  && fabsf( v_north) < 1000.0f && fabsf( v_east) < 1000.0f;
-      if( not valid || ( v_north * v_north + v_east * v_east < AIRBORNE_TRIGGER_SPEED * AIRBORNE_TRIGGER_SPEED))
-	{
-	  fast = false;
-	  continue;
-	}
-      if( not fast)
-	{
-	  fast = true;
-	  fast_since = i;
-	}
-      last_fast = i;
-      if( last_fast - fast_since >= AIRBORNE_CONFIRMATION_S * SAMPLES_PER_SECOND)
-	{
-	  if( not found)
-	    takeoff = fast_since;
-	  landing = last_fast;
-	  found = true;
-	}
+      finder.on_GNSS( i, l.sat_fix_type, l.speed[NORTH], l.speed[EAST], &l.year);
     }
-  return found;
 }
 
 #define FLEX_BUF_SIZE 2048
@@ -291,6 +335,287 @@ static bool read_larus_description( const char *EEPROM_path, larus_description_t
   return have_firmware && have_hardware;
 }
 
+//! firmware and hardware ID from foo.EEPROM or (firmware 2022) foo.f50.EEPROM
+static bool find_larus_description( const char *in_path, const char *base_path, larus_description_t &d)
+{
+  char path[256];
+  strcpy( path, base_path);
+  strcat( path, ".EEPROM");
+  if( read_larus_description( path, d))
+    return true;
+  strcpy( path, in_path);
+  strcat( path, ".EEPROM");
+  return read_larus_description( path, d);
+}
+
+static void print_larus_description( const larus_description_t &d)
+{
+  printf( "Firmware: %s\nHardware: %08x%08x%08x%08x\n", d.firmware,
+	  d.hardware_id[0], d.hardware_id[1], d.hardware_id[2], d.hardware_id[3]);
+}
+
+//! all valid EEPROM content packed as one record, as in the firmware
+static void append_EEPROM_file( void)
+{
+#define FLASH_DATA_COPY_SIZE_WORDS 128
+  uint32_t flash_data_copy[FLASH_DATA_COPY_SIZE_WORDS];
+  EEPROM_file_system <LOWEST_UNUSED_EEPROM_ID> flash_data_file(
+      (EEPROM_file_system_node *)flash_data_copy, (EEPROM_file_system_node *)flash_data_copy+FLASH_DATA_COPY_SIZE_WORDS);
+  flash_data_file.import_all_data( permanent_data_file, false);
+  append ( EEPROM_FILE, flash_data_copy, flash_data_file.get_size() / sizeof(uint32_t));
+}
+
+//! one verified record of an *.lrsx file
+typedef struct
+{
+  size_t position;	//!< word index of the record header
+  uint8_t type;
+  uint8_t data_words;
+} lrsx_record_t;
+
+//! *.lrsx (format version 1 or 2) -> *.lrsx in the present format, trimmed to the flight
+//! Record verification and format detection as in the sensor_data_analyzer.
+//! Version 1 records without time stamps (BASIC_SENSOR_DATA, MAGNETOMETER_DATA, FLIGHT_EVENT) get the
+//! 10 ms clock of the IMU samples, GNSS records get a zero GNSS_ACC (= not reported) if the log has none.
+static int convert_lrsx( const char *in_path, const char *base_path, bool keep_all)
+{
+  ifstream file (in_path, ios::in | ios::binary | ios::ate);
+  if (!file.is_open ())
+    {
+      cout << "Unable to open file\n";
+      return -1;
+    }
+  size_t size_words = (size_t)file.tellg () / sizeof( uint32_t);
+  uint32_t *in_data = new uint32_t[size_words + 1];
+  file.seekg (0, ios::beg);
+  file.read ( (char *)in_data, size_words * sizeof( uint32_t));
+  file.close ();
+
+  // pass 1: verify the records
+  std::vector <lrsx_record_t> records;
+  unsigned version = 1;
+  bool any_record_accepted = false;
+  unsigned bad_records = 0, zero_size_headers = 0;
+  for( size_t pos = 0; pos < size_words; )
+    {
+      uint32_t *record = in_data + pos;
+      const record_header_t header = *(record_header_t *)record;
+      if( header.total_size == 0) // cannot advance by its size: step over the header word
+	{
+	  ++zero_size_headers;
+	  ++pos;
+	  continue;
+	}
+      if( pos + header.total_size > size_words) // incomplete last record
+	break;
+      unsigned data_words = flexible_log_file_t::verify_record_get_size( record, version);
+      // the sensor writes the format-switch record already in the new format
+      if( data_words == 0 && header.record_type == FILE_FORMAT_VERSION)
+	data_words = flexible_log_file_t::verify_record_get_size( record, flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION);
+      // log files opened after a landing (firmware up to 0.8.1-147) lack the FILE_FORMAT_VERSION record
+      if( data_words == 0 && not any_record_accepted && version != flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION)
+	{
+	  data_words = flexible_log_file_t::verify_record_get_size( record, flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION);
+	  if( data_words != 0)
+	    version = flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION;
+	}
+      if( data_words == 0)
+	++bad_records;
+      else
+	{
+	  any_record_accepted = true;
+	  if( header.record_type == FILE_FORMAT_VERSION && data_words == 1)
+	    version = record[1];
+	  lrsx_record_t r = { pos, header.record_type, (uint8_t)data_words};
+	  records.push_back( r);
+	}
+      pos += header.total_size;
+    }
+  printf ("lrsx format version %u, %u records, %u bad records, %u zero-size headers skipped\n",
+	  version, (unsigned)records.size(), bad_records, zero_size_headers);
+
+  // pass 2: content and flight
+  bool have_EEPROM = false, have_description = false, have_GNSS_ACC = false;
+  unsigned samples = 0;
+  flight_finder_t finder;
+  for( const lrsx_record_t &r : records)
+    switch( r.type)
+      {
+      case EEPROM_FILE:
+      case EEPROM_FILE_RECORD:
+	have_EEPROM = true;
+	break;
+      case LARUS_DESCRIPTION:
+	have_description = true;
+	break;
+      case GNSS_ACC:
+	have_GNSS_ACC = true;
+	break;
+      case BASIC_SENSOR_DATA:
+      case IMU_DATA:
+	++samples;
+	break;
+      case GNSS_DATA:
+      case D_GNSS_DATA:
+	{
+	  D_GNSS_coordinates_t c = D_GNSS_coordinates_t(); // a shorter GNSS_DATA record leaves the rest zero
+	  size_t bytes = r.data_words * sizeof( uint32_t);
+	  memcpy( (void *)&c, in_data + r.position + 1, bytes < sizeof( c) ? bytes : sizeof( c));
+	  finder.on_GNSS( samples, c.sat_fix_type, c.velocity[NORTH], c.velocity[EAST], &c.year);
+	}
+	break;
+      default:
+	break;
+      }
+
+  unsigned first_sample, end_sample;
+  finder.get_window( samples, keep_all, first_sample, end_sample);
+
+  // pass 3: write
+  char path[256];
+  strcpy( path, base_path);
+  strcat( path, "_v2.lrsx"); // never the input file
+  if (not flex_file.open (path))
+    {
+      printf ("Unable to open output file\n");
+      delete[] in_data;
+      return -1;
+    }
+  uint32_t file_format_version = flexible_log_file_t::FLEXIBLE_LOG_FILE_FORMAT_VERSION;
+  append( FILE_FORMAT_VERSION, file_format_version);
+
+  if( not have_description) // older firmware: from the *.EEPROM text written with the log
+    {
+      larus_description_t description;
+      if( find_larus_description( in_path, base_path, description))
+	{
+	  print_larus_description( description);
+	  append( LARUS_DESCRIPTION, description);
+	}
+      else
+	printf( "no firmware / hardware ID found, LARUS_DESCRIPTION not written\n");
+    }
+  if( not have_EEPROM) // older firmware: configuration from the *.EEPROM text
+    {
+      if( read_meta_data_file ( (char *)in_path))
+	append_EEPROM_file();
+      else
+	printf ("no configuration found: the sensor_data_analyzer cannot process the output\n");
+    }
+
+  int32_t clock_ms = 0; // IMU clock for version 1 records
+  unsigned sample = 0, samples_out = 0, GNSS_records = 0, D_GNSS_records = 0;
+  for( const lrsx_record_t &r : records)
+    {
+      const uint32_t *data = in_data + r.position + 1;
+      const bool is_sample = r.type == BASIC_SENSOR_DATA || r.type == IMU_DATA;
+      if( is_sample && sample >= end_sample)
+	break;
+      const bool before = sample < first_sample;
+      if( is_sample)
+	++sample;
+
+      switch( r.type)
+	{
+	case FILE_FORMAT_VERSION: // written above
+	  break;
+	// configuration and state: kept also before the cut
+	case LARUS_DESCRIPTION:
+	case EEPROM_FILE:
+	case EEPROM_FILE_RECORD:
+	case SENSOR_STATUS:
+	case MEMORY_STATUS:
+	  append( (flexible_log_file_record_type)r.type, data, r.data_words);
+	  break;
+	case BASIC_SENSOR_DATA:
+	  {
+	    measurement_data_t m;
+	    if( before || r.data_words * sizeof( uint32_t) != sizeof( m))
+	      break;
+	    memcpy( (void *)&m, data, sizeof( m));
+	    clock_ms += 10;
+
+	    imu_data_timed_t imu;
+	    imu.acc = m.acc;
+	    imu.gyro = m.gyro;
+	    imu.mag = m.mag;
+	    imu.timestamp = clock_ms;
+	    append( IMU_DATA, imu);
+
+	    pressure_data_timed_t pressures;
+	    pressures.dynamic_pressure = m.pitot_pressure;
+	    pressures.absolute_pressure = m.static_pressure;
+	    pressures.timestamp = clock_ms;
+	    append( PRESSURE_DATA, pressures);
+
+	    supplementary_data_t supplementary;
+	    supplementary.sensor_temperature = m.static_sensor_temperature;
+	    supplementary.supply_voltage = m.supply_voltage;
+	    append( SUPPLEMENTARY_DATA, supplementary);
+	    ++samples_out;
+	  }
+	  break;
+	case IMU_DATA:
+	  if( before)
+	    break;
+	  if( r.data_words * sizeof( uint32_t) == sizeof( imu_data_timed_t))
+	    clock_ms = ((const imu_data_timed_t *)data)->timestamp;
+	  append( IMU_DATA, data, r.data_words);
+	  ++samples_out;
+	  break;
+	case MAGNETOMETER_DATA:
+	  if( before)
+	    break;
+	  if( r.data_words * sizeof( uint32_t) == sizeof( float3vector)) // version 1: no time stamp
+	    {
+	      magnetometer_data_timed_t mag;
+	      memcpy( (void *)&mag.induction, data, sizeof( float3vector));
+	      mag.timestamp = clock_ms;
+	      append( MAGNETOMETER_DATA, mag);
+	    }
+	  else
+	    append( MAGNETOMETER_DATA, data, r.data_words);
+	  break;
+	case FLIGHT_EVENT:
+	  if( before)
+	    break;
+	  if( r.data_words == 1) // version 1: no time stamp
+	    {
+	      uint32_t event[2] = { data[0], (uint32_t)clock_ms};
+	      append( FLIGHT_EVENT, event, 2);
+	    }
+	  else
+	    append( FLIGHT_EVENT, data, r.data_words);
+	  break;
+	case GNSS_DATA:
+	case D_GNSS_DATA:
+	  if( before)
+	    break;
+	  if( not have_GNSS_ACC)
+	    {
+	      GNSS_noise_t noise = GNSS_noise_t(); // zero = "not reported"
+	      append( GNSS_ACC, noise);
+	    }
+	  append( (flexible_log_file_record_type)r.type, data, r.data_words);
+	  if( r.type == D_GNSS_DATA)
+	    ++D_GNSS_records;
+	  else
+	    ++GNSS_records;
+	  break;
+	default: // all other records unchanged
+	  if( before)
+	    break;
+	  append( (flexible_log_file_record_type)r.type, data, r.data_words);
+	  break;
+	}
+    }
+
+  delete[] in_data;
+  flex_file.close ();
+  printf ("%u samples, %u GNSS + %u D-GNSS epochs -> %s\n", samples_out, GNSS_records, D_GNSS_records, path);
+  return 0;
+}
+
 int main (int argc, char *argv[])
 {
 #ifndef _WIN32
@@ -307,15 +632,16 @@ int main (int argc, char *argv[])
     }
   if ((argc != 2))
     {
-      printf ("usage: %s [-a] infile.f37 | infile.f50\n"
-	      "writes infile.lrsx, reads infile.EEPROM or infile.f50.EEPROM (configuration, firmware and hardware ID)\n"
+      printf ("usage: %s [-a] infile.f37 | infile.f50 | infile.lrsx\n"
+	      "*.f37, *.f50: writes infile.lrsx, reads infile.EEPROM or infile.f50.EEPROM (configuration, firmware and hardware ID)\n"
+	      "*.lrsx (format version 1 or 2): writes infile_v2.lrsx in the present format\n"
 	      "data earlier than %u s before the takeoff and later than %u s after the landing are dropped,\n"
 	      "-a: keep all data\n", argv[0], TRIM_MARGIN_S, TRIM_MARGIN_S);
       return -1;
     }
 
   char base_path[256];
-  if( strlen( argv[1]) >= sizeof( base_path) - 8)
+  if( strlen( argv[1]) >= sizeof( base_path) - 16)
     {
       cout << "File path too long\n";
       return -1;
@@ -323,12 +649,16 @@ int main (int argc, char *argv[])
   strcpy( base_path, argv[1]);
   char *extension = strrchr (base_path, '.');
   bool f50_format = extension != 0 && strcmp (extension, ".f50") == 0;
-  if (extension == 0 || ( strcmp (extension, ".f37") != 0 && not f50_format))
+  bool lrsx_format = extension != 0 && strcmp (extension, ".lrsx") == 0;
+  if (extension == 0 || ( strcmp (extension, ".f37") != 0 && not f50_format && not lrsx_format))
     {
-      cout << "Invalid file extension, expecting .f37 or .f50\n";
+      cout << "Invalid file extension, expecting .f37, .f50 or .lrsx\n";
       return -1;
     }
   *extension = 0;
+  if( lrsx_format)
+    return convert_lrsx( argv[1], base_path, keep_all);
+
   const unsigned record_size = f50_format ? sizeof( observations_f50_t) : sizeof( legacy_observations_type);
 
   ifstream file (argv[1], ios::in | ios::binary | ios::ate);
@@ -345,21 +675,12 @@ int main (int argc, char *argv[])
     }
 
   char path[256];
-  strcpy( path, base_path);
-  strcat( path, ".EEPROM");
   larus_description_t description;
-  bool have_description = read_larus_description( path, description);
-  if( not have_description) // firmware 2022: foo.f50.EEPROM
-    {
-      strcpy( path, argv[1]);
-      strcat( path, ".EEPROM");
-      have_description = read_larus_description( path, description);
-    }
+  bool have_description = find_larus_description( argv[1], base_path, description);
   if( have_description)
-    printf( "Firmware: %s\nHardware: %08x%08x%08x%08x\n", description.firmware,
-	    description.hardware_id[0], description.hardware_id[1], description.hardware_id[2], description.hardware_id[3]);
+    print_larus_description( description);
   else
-    printf( "%s: no firmware / hardware ID found, LARUS_DESCRIPTION not written\n", path);
+    printf( "%s: no firmware / hardware ID found, LARUS_DESCRIPTION not written\n", base_path);
 
   strcpy( path, base_path);
   strcat( path, ".lrsx");
@@ -375,14 +696,7 @@ int main (int argc, char *argv[])
   if( have_description)
     append( LARUS_DESCRIPTION, description);
 
-  { // all valid EEPROM content packed as one record, as in the firmware
-#define FLASH_DATA_COPY_SIZE_WORDS 128
-    uint32_t flash_data_copy[FLASH_DATA_COPY_SIZE_WORDS];
-    EEPROM_file_system <LOWEST_UNUSED_EEPROM_ID> flash_data_file(
-	(EEPROM_file_system_node *)flash_data_copy, (EEPROM_file_system_node *)flash_data_copy+FLASH_DATA_COPY_SIZE_WORDS);
-    flash_data_file.import_all_data( permanent_data_file, false);
-    append ( EEPROM_FILE, flash_data_copy, flash_data_file.get_size() / sizeof(uint32_t));
-  }
+  append_EEPROM_file();
 
   streampos size = file.tellg ();
   unsigned records = size / record_size;
@@ -395,22 +709,11 @@ int main (int argc, char *argv[])
   if( f50_format)
     printf ("*.f50: low-cost IMU, second pressure sensor and ambient air data are not converted\n");
 
-  unsigned first_sample = 0, end_sample = records;
-  unsigned takeoff, landing;
-  if( keep_all)
-    printf ("all data kept\n");
-  else if( find_flight( in_data, records, f50_format, takeoff, landing))
-    {
-      const unsigned margin = TRIM_MARGIN_S * SAMPLES_PER_SECOND;
-      first_sample = takeoff > margin ? takeoff - margin : 0;
-      end_sample = records - landing > margin ? landing + margin : records;
-      printf ("takeoff at %.1f s, landing at %.1f s: keeping %.1f s .. %.1f s of %.1f s\n",
-	      (double)takeoff / SAMPLES_PER_SECOND, (double)landing / SAMPLES_PER_SECOND,
-	      (double)first_sample / SAMPLES_PER_SECOND, (double)end_sample / SAMPLES_PER_SECOND,
-	      (double)records / SAMPLES_PER_SECOND);
-    }
-  else
-    printf ("no flight found: all data kept\n");
+  flight_finder_t finder;
+  if( not keep_all)
+    find_flight( in_data, records, f50_format, finder);
+  unsigned first_sample, end_sample;
+  finder.get_window( records, keep_all, first_sample, end_sample);
 
   // fake system state in lack of hardware information
   system_state = GNSS_AVAILABLE | MTI_SENSOR_AVAILABE | MS5611_STATIC_AVAILABLE | PITOT_SENSOR_AVAILABLE;
