@@ -135,11 +135,6 @@ int read_EEPROM_file (char *basename)
   string sline;
 
   inFile.open(buf);
-
-  for (getline(inFile, sline);
-       sline.length();
-       getline(inFile, sline)) {
-    line = (char *) sline.c_str();
 #else
   FILE *fp = fopen(buf, "r");
   if (fp == NULL)
@@ -148,7 +143,15 @@ int read_EEPROM_file (char *basename)
   char *line = NULL;
   size_t len = 0;
   const persistent_data_t *param;
+#endif
+  bool read_from_file[EEPROM_PARAMETER_ID_END] = { false };
 
+#ifdef _WIN32
+  for (getline(inFile, sline);
+       sline.length();
+       getline(inFile, sline)) {
+    line = (char *) sline.c_str();
+#else
   while ((getline(&line, &len, fp)) != -1)
     {
 #endif
@@ -169,12 +172,15 @@ int read_EEPROM_file (char *basename)
 
     identifier = param->id;
 
-    unsigned name_len = strlen(param->mnemonic);
+    const char *name = param->mnemonic;
+    if( ( ! new_format) && identifier == SENS_TILT_PITCH && 0 == strncmp( line + 3, "SensTilt_Nick", 13))
+      name = "SensTilt_Nick"; // name used by firmware 0.0.1 (2022)
+    unsigned name_len = strlen( name);
 
     if(
 	( ! new_format)
 	&&
-	(0 != strncmp( (const char *)(param->mnemonic), (const char *)line + 3, name_len))
+	(0 != strncmp( name, (const char *)line + 3, name_len))
       )
       continue;
 
@@ -194,11 +200,9 @@ int read_EEPROM_file (char *basename)
 	}
 
 
-    if( param->is_an_angle)
-      value *= (M_PI / 180.0);
-
     config_parameters[identifier].identifier = identifier;
     config_parameters[identifier].value = value;
+    read_from_file[identifier] = true;
 
 #ifdef _WIN32 // This flag is set when compiling for Windows
   }
@@ -209,6 +213,28 @@ int read_EEPROM_file (char *basename)
   if (line)
     free (line);
 #endif
+
+  // Firmware before the EEPROM rework of 2023-03 (e.g. 0.0.1-xx, *.f50 logs) wrote the angles in radians and
+  // the time constants as filter coefficients f / fs (Vario_TC 4.6e-3 for 2 s at 100 Hz).
+  // A Vario_TC below 0.1 identifies these units: the angles are taken as they are and the
+  // coefficients are dropped, so the current defaults (in seconds) apply.
+  bool legacy_units = read_from_file[VARIO_TC] && ( config_parameters[VARIO_TC].value < 0.1f);
+  if( legacy_units)
+    printf ("%s: firmware 2022 units, angles in radians, time constants replaced by defaults\n", buf);
+
+  for( unsigned id = 0; id < EEPROM_PARAMETER_ID_END; ++id)
+    {
+      if( ! read_from_file[id])
+	continue;
+      if( legacy_units && ( id == VARIO_TC || id == VARIO_INT_TC || id == WIND_TC || id == MEAN_WIND_TC))
+	{
+	  config_parameters[id].identifier = EEPROM_PARAMETER_ID_END; // = not available
+	  continue;
+	}
+      const persistent_data_t *p = find_parameter_from_ID( (EEPROM_PARAMETER_ID)id);
+      if( p && p->is_an_angle && ! legacy_units)
+	config_parameters[id].value *= (M_PI / 180.0);
+    }
 
   return 0;
 }

@@ -187,6 +187,14 @@ bool read_meta_data_file (char *file_path)
       return true;
     }
 
+  strcpy (path, file_path); // firmware 2022: foo.f50.EEPROM
+  if( read_EEPROM_text_file (path))
+    {
+      printf ("\nconfiguration from %s.EEPROM\n", path);
+      permanent_data_file.dump_all_entries ();
+      return true;
+    }
+
   printf ("None of the configuration files found\n");
   return false;
 }
