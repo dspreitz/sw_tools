@@ -44,6 +44,53 @@
 // FILE_FORMAT_VERSION, LARUS_DESCRIPTION (from the *.EEPROM text), EEPROM_FILE, SENSOR_STATUS,
 // then per 10 ms sample IMU_DATA, PRESSURE_DATA, SUPPLEMENTARY_DATA and per GNSS epoch GNSS_ACC + (D_)GNSS_DATA.
 // The *.f37 data carry no time stamps: the IMU and pressure records get a local 10 ms clock.
+//
+// *.f50 (firmware 2022, e.g. 0.0.1-63): the same plus a low-cost IMU, a second absolute pressure sensor and
+// ambient air data (WITH_DENSITY_DATA). Only the fields of the *.f37 layout are converted.
+
+#pragma pack(push, 1)
+//! measurement data of the *.f50 format
+typedef struct
+{
+  float3vector acc;		//!< XSENSE MTi1 IMU
+  float3vector gyro;
+  float3vector mag;
+  float3vector lowcost_acc;
+  float3vector lowcost_gyro;
+  float3vector lowcost_mag;
+  float pitot_pressure;
+  float static_pressure;
+  float absolute_pressure;	//!< second MS5611 on the PCB
+  float static_sensor_temperature;
+  float absolute_sensor_temperature;
+  float supply_voltage;
+  float outside_air_temperature;
+  float outside_air_humidity;	//!< 0.0 .. 1.0
+} measurement_data_f50_t;
+
+//! one 10 ms sample of the *.f50 format
+typedef struct
+{
+  measurement_data_f50_t m;
+  legacy_coordinates_t c;
+} observations_f50_t;
+#pragma pack(pop)
+
+static_assert( sizeof( legacy_observations_type) == 37 * sizeof( float), "*.f37 record size");
+static_assert( sizeof( observations_f50_t) == 50 * sizeof( float), "*.f50 record size");
+
+//! *.f50 sample -> *.f37 layout
+static void f50_to_f37( const observations_f50_t &in, legacy_observations_type &out)
+{
+  out.m.acc = in.m.acc;
+  out.m.gyro = in.m.gyro;
+  out.m.mag = in.m.mag;
+  out.m.pitot_pressure = in.m.pitot_pressure;
+  out.m.static_pressure = in.m.static_pressure;
+  out.m.static_sensor_temperature = in.m.static_sensor_temperature;
+  out.m.supply_voltage = in.m.supply_voltage;
+  out.c = in.c;
+}
 
 #define FLEX_BUF_SIZE 2048
 
@@ -108,7 +155,8 @@ static void strip_line_end( char *line)
     *--p = 0;
 }
 
-//! read firmware version, hardware ID and flash SHA256 from the *.EEPROM text the firmware wrote with the log
+//! read firmware version, hardware ID and flash SHA256 from the *.EEPROM text the firmware wrote with the log.
+//! Firmware 2022 wrote a header without keys: line 1 GIT_TAG_INFO, line 2 UNIQUE_ID[0] as 8 hex digits.
 static bool read_larus_description( const char *EEPROM_path, larus_description_t &d)
 {
   memset( &d, 0, sizeof( d));
@@ -117,12 +165,29 @@ static bool read_larus_description( const char *EEPROM_path, larus_description_t
     return false;
 
   bool have_firmware = false, have_hardware = false;
+  bool old_header = false;
+  unsigned line_number = 0;
   char line[200];
   unsigned SHA_lines_expected = 0;
   while( fgets( line, sizeof( line), fp))
     {
       strip_line_end( line);
-      if( SHA_lines_expected > 0) // two lines with 16 hex bytes each
+      ++line_number;
+      if( line_number == 1 && line[0] != 0 && strchr( line, '=') == 0)
+	{
+	  const char *tag = line;
+	  if( strncmp( tag, "-e ", 3) == 0) // some builds wrote the "echo -e" option into GIT_TAG_INFO
+	    tag += 3;
+	  strncpy( d.firmware, tag, sizeof( d.firmware) - 1);
+	  have_firmware = old_header = true;
+	}
+      else if( line_number == 2 && old_header && strlen( line) == 8)
+	{
+	  char *end;
+	  d.hardware_id[0] = (uint32_t)strtoul( line, &end, 16);
+	  have_hardware = ( end == line + 8);
+	}
+      else if( SHA_lines_expected > 0) // two lines with 16 hex bytes each
 	{
 	  if( strlen( line) != 32 || not hex_bytes( line, d.flash_SHA256 + 16 * ( 2 - SHA_lines_expected), 16))
 	    {
@@ -171,8 +236,8 @@ int main (int argc, char *argv[])
 
   if ((argc != 2))
     {
-      printf ("usage: %s infile.f37\n"
-	      "writes infile.lrsx, reads infile.EEPROM (configuration, firmware and hardware ID)\n", argv[0]);
+      printf ("usage: %s infile.f37 | infile.f50\n"
+	      "writes infile.lrsx, reads infile.EEPROM or infile.f50.EEPROM (configuration, firmware and hardware ID)\n", argv[0]);
       return -1;
     }
 
@@ -184,12 +249,14 @@ int main (int argc, char *argv[])
     }
   strcpy( base_path, argv[1]);
   char *extension = strrchr (base_path, '.');
-  if (extension == 0 || strcmp (extension, ".f37") != 0)
+  bool f50_format = extension != 0 && strcmp (extension, ".f50") == 0;
+  if (extension == 0 || ( strcmp (extension, ".f37") != 0 && not f50_format))
     {
-      cout << "Invalid file extension\n";
+      cout << "Invalid file extension, expecting .f37 or .f50\n";
       return -1;
     }
   *extension = 0;
+  const unsigned record_size = f50_format ? sizeof( observations_f50_t) : sizeof( legacy_observations_type);
 
   ifstream file (argv[1], ios::in | ios::binary | ios::ate);
   if (!file.is_open ())
@@ -209,6 +276,12 @@ int main (int argc, char *argv[])
   strcat( path, ".EEPROM");
   larus_description_t description;
   bool have_description = read_larus_description( path, description);
+  if( not have_description) // firmware 2022: foo.f50.EEPROM
+    {
+      strcpy( path, argv[1]);
+      strcat( path, ".EEPROM");
+      have_description = read_larus_description( path, description);
+    }
   if( have_description)
     printf( "Firmware: %s\nHardware: %08x%08x%08x%08x\n", description.firmware,
 	    description.hardware_id[0], description.hardware_id[1], description.hardware_id[2], description.hardware_id[3]);
@@ -239,11 +312,15 @@ int main (int argc, char *argv[])
   }
 
   streampos size = file.tellg ();
-  unsigned records = size / sizeof(legacy_observations_type);
-  legacy_observations_type *in_data = (legacy_observations_type*) new char[size];
+  unsigned records = size / record_size;
+  if( size % record_size)
+    printf ("ignoring %u bytes after the last complete record\n", (unsigned)( size % record_size));
+  char *in_data = new char[size];
   file.seekg (0, ios::beg);
-  file.read ((char*) in_data, size);
+  file.read ( in_data, size);
   file.close ();
+  if( f50_format)
+    printf ("*.f50: low-cost IMU, second pressure sensor and ambient air data are not converted\n");
 
   // fake system state in lack of hardware information
   system_state = GNSS_AVAILABLE | MTI_SENSOR_AVAILABE | MS5611_STATIC_AVAILABLE | PITOT_SENSOR_AVAILABLE;
@@ -253,10 +330,19 @@ int main (int argc, char *argv[])
   int32_t nano = 0;
   unsigned GNSS_records = 0, D_GNSS_records = 0;
 
+  legacy_observations_type sample;
   for (unsigned i = 0; i < records; ++i)
     {
-      const measurement_data_t &m = in_data[i].m;
-      const legacy_coordinates_t &l = in_data[i].c;
+      if( f50_format)
+	{
+	  observations_f50_t f50_sample;
+	  memcpy( (void *)&f50_sample, in_data + (size_t)i * record_size, sizeof( f50_sample));
+	  f50_to_f37( f50_sample, sample);
+	}
+      else
+	memcpy( (void *)&sample, in_data + (size_t)i * record_size, sizeof( sample));
+      const measurement_data_t &m = sample.m;
+      const legacy_coordinates_t &l = sample.c;
       local_clock_ms += 10;
 
       uint32_t new_system_state = system_state;
@@ -327,7 +413,7 @@ int main (int argc, char *argv[])
 	}
     }
 
-  delete[] (char *)in_data;
+  delete[] in_data;
   flex_file.close ();
   printf ("%d samples, %d GNSS + %d D-GNSS epochs -> %s\n", records, GNSS_records, D_GNSS_records, path);
   return 0;

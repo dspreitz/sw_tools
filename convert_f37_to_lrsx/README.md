@@ -13,6 +13,24 @@ Configuration, first found wins (all in the folder of the f37 file, nothing is w
 1. `configuration_data_file.dat` (binary EEPROM image)
 2. `config.EEPROM` (manual override for all logs of the folder)
 3. `foo.EEPROM`, written by the firmware together with the log
+4. `foo.f50.EEPROM` (name used by the 2022 firmware)
+
+## *.f50 logs (firmware 0.0.1, 2022)
+
+    convert_f37_to_lrsx path/foo.f50
+
+The f50 record is the f37 record plus a low-cost IMU, a second absolute pressure sensor (with temperature)
+and ambient air data (OAT, humidity): 26 measurement words + the same 24 GNSS words. Only the f37 fields
+are converted. GNSS ran at 5 Hz in these logs.
+
+The 2022 `*.EEPROM` text differs from the present one:
+- header: firmware tag and `UNIQUE_ID[0]` as plain lines (no `Fw = ` / `Hw = `), read into LARUS_DESCRIPTION
+- `SensTilt_Nick` instead of `SensTilt_Pitch` (also accepted for f37 logs of firmware 0.2.x)
+- angles in radians and time constants as filter coefficients f / fs (e.g. `Vario_TC = 4.577637e-3`).
+  A `Vario_TC` below 0.1 identifies these units: the angles are taken as they are, the four time constants
+  are replaced by the present defaults (2 s, 30 s, 5 s, 30 s). Hand-edited files with degrees and seconds
+  (`Vario_TC` >= 0.1) are read as usual.
+- magnetometer calibration and declination entries no longer exist and are ignored.
 
 # Sensor Data Analyzer (original description)
 Software-In-The-Loop Simulator for the Larus Glider Flight Sensor
